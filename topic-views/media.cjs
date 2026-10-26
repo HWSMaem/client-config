@@ -108,11 +108,24 @@ function metadataValid(m, viewId, id) {
     new Date(m.createdAt).toISOString() === m.createdAt
   );
 }
+async function fileExists(filename) {
+  try {
+    await inspectPath(filename, false);
+    return true;
+  } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+}
+async function unlinkFile(filename) {
+  if (await fileExists(filename)) await fs.unlink(filename);
+}
 class MediaStore {
-  constructor(root, { maxBytes = 5242880, maxPerView = 50 } = {}) {
+  constructor(root, { maxBytes = 5242880, maxPerView = 50, recoverPending = true } = {}) {
     this.root = path.resolve(root);
     this.maxBytes = maxBytes;
     this.maxPerView = maxPerView;
+    this.recoverPending = recoverPending;
   }
   location(viewId, leaf) {
     if (
@@ -125,6 +138,38 @@ class MediaStore {
     if (!p.startsWith(this.root + path.sep)) throw Error("Unsafe path");
     return p;
   }
+  // A marker survives each multi-file transition. Final metadata publishes an
+  // upload; a renamed metadata sidecar commits a deletion. The single-owner
+  // composition queue excludes readers/writers while recovery is in progress.
+  async recover(viewId) {
+    const dir = this.location(viewId);
+    await inspectPath(dir, true);
+    for (const name of await fs.readdir(dir)) {
+      if (name.startsWith(".upload-") && uuid(name.slice(8))) {
+        if (!this.recoverPending) throw Error("Pending media operation requires recovery");
+        const id = name.slice(8), staging = path.join(dir, name);
+        await inspectPath(staging, true);
+        const pending = await fs.readdir(staging);
+        if (pending.some((n) => n !== id && n !== id + ".json"))
+          throw Error("Invalid upload staging");
+        const file = this.location(viewId, id);
+        if (await fileExists(file + ".json")) await this.read(viewId, id);
+        else await unlinkFile(file);
+        for (const n of pending) await unlinkFile(path.join(staging, n));
+        await fs.rmdir(staging);
+      } else if (name.startsWith(".delete-") && name.endsWith(".json") && uuid(name.slice(8, -5))) {
+        if (!this.recoverPending) throw Error("Pending media operation requires recovery");
+        const id = name.slice(8, -5), marker = path.join(dir, name);
+        await inspectPath(marker, false);
+        if ((await fs.stat(marker)).size > 4096 ||
+            !metadataValid(JSON.parse(await fs.readFile(marker, "utf8")), viewId, id) ||
+            await fileExists(this.location(viewId, id) + ".json"))
+          throw Error("Invalid deletion marker");
+        await unlinkFile(this.location(viewId, id));
+        await fs.unlink(marker);
+      }
+    }
+  }
   async list(viewId) {
     const dir = this.location(viewId);
     try {
@@ -133,11 +178,12 @@ class MediaStore {
       if (e.code === "ENOENT") return [];
       throw e;
     }
+    await this.recover(viewId);
     const names = await fs.readdir(dir);
     const items = [];
     for (const name of names) {
       if (!uuid(name)) continue;
-      const m = await this.get(viewId, name);
+      const m = await this.read(viewId, name);
       items.push(m.metadata);
     }
     const expected = new Set(items.flatMap((m) => [m.id, m.id + ".json"]));
@@ -146,6 +192,11 @@ class MediaStore {
     return items.sort((a, b) => a.id.localeCompare(b.id));
   }
   async get(viewId, id) {
+    this.location(viewId, id);
+    await this.recover(viewId);
+    return this.read(viewId, id);
+  }
+  async read(viewId, id) {
     const file = this.location(viewId, id);
     await inspectPath(file, false);
     await inspectPath(file + ".json", false);
@@ -176,15 +227,26 @@ class MediaStore {
         size: bytes.length,
         createdAt: new Date().toISOString(),
       };
-    await writeNew(file, bytes);
-    await writeNew(file + ".json", JSON.stringify(metadata));
+    const staging = path.join(dir, ".upload-" + id);
+    await fs.mkdir(staging, { mode: 0o700 });
+    try {
+      await writeNew(path.join(staging, id), bytes);
+      await writeNew(path.join(staging, id + ".json"), JSON.stringify(metadata));
+      await fs.rename(path.join(staging, id), file);
+      await fs.rename(path.join(staging, id + ".json"), file + ".json");
+      await fs.rmdir(staging);
+    } catch (e) {
+      // If cleanup also fails, the marker is retried by the next access/startup.
+      await this.recover(viewId).catch(() => {});
+      throw e;
+    }
     return metadata;
   }
   async remove(viewId, id) {
     await this.get(viewId, id);
     const file = this.location(viewId, id);
-    await fs.unlink(file + ".json");
-    await fs.unlink(file);
+    await fs.rename(file + ".json", path.join(this.location(viewId), ".delete-" + id + ".json"));
+    await this.recover(viewId);
   }
   async removeView(viewId) {
     const items = await this.list(viewId);

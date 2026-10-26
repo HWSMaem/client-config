@@ -68,7 +68,9 @@ async function inventory(root, parent) {
   const ids = await validateViews(bytes, parent);
   const files = [{ file: "views.db", bytes: bytes.length, sha256: hash(bytes) }];
   const mediaRoot = path.join(root, "media");
-  const media = new MediaStore(mediaRoot);
+  // Backup/restore inspect source bytes only, including read-only mounts.
+  // Pending operations require an intentional service restart before backup.
+  const media = new MediaStore(mediaRoot, { recoverPending: false });
   await media.validate(ids);
   for (const viewId of (await fs.readdir(mediaRoot)).sort())
     for (const item of await media.list(viewId))

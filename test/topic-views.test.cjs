@@ -9,6 +9,7 @@ const vm = require("node:vm");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { randomUUID } = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const express = require("express");
 const fileUpload = require("express-fileupload");
 const base = "/api/topic-views";
@@ -100,7 +101,8 @@ async function fixture(t, options = {}) {
 async function entryApp(t, env, compose) {
   const app = express();
   let server, initialized = 0, composed, parserCalls = 0;
-  const isolatedProcess = { env: { KOMMONITOR_CONFIG_ROLES_POSTFIXES: "-test", KEYCLOAK_ENABLED: "false", ...env } };
+  const logs = [];
+  const isolatedProcess = Object.assign(new EventEmitter(), { env: { KOMMONITOR_CONFIG_ROLES_POSTFIXES: "-test", KEYCLOAK_ENABLED: "false", ...env } });
   const fakeRequire = (name) => {
     if (name === "dotenv") return { config() {} };
     if (name === "kommonitor-keycloak-helper") return { initKeycloakHelper() {} };
@@ -109,6 +111,7 @@ async function entryApp(t, env, compose) {
       const parser = fileUpload();
       return (req, res, next) => { parserCalls++; parser(req, res, next); };
     };
+    if (name === "./topic-views/shutdown.cjs") return require("../topic-views/shutdown.cjs");
     if (name === "./topic-views/composition.cjs") return { createComposition: async (value) => {
       composed = await compose(value); return composed;
     } };
@@ -128,11 +131,11 @@ async function entryApp(t, env, compose) {
   const source = await fs.readFile(path.join(__dirname, "../index.js"), "utf8");
   vm.compileFunction(source, ["require", "process", "__dirname", "console"], { filename: "isolated-index.js" })(
     fakeRequire, isolatedProcess,
-    path.join(__dirname, ".."), console);
+    path.join(__dirname, ".."), { log: (...args) => logs.push(args.join(" ")), error: (...args) => logs.push(args.join(" ")) });
   for (let i = 0; i < 50 && !server?.listening; i++) await new Promise((r) => setTimeout(r, 10));
   t.after(async () => { if (server?.listening) await stop(server); if (composed) await composed.close(); });
   return { url: server?.listening ? "http://127.0.0.1:" + server.address().port : null,
-    initialized: () => initialized, parserCalls: () => parserCalls, state: isolatedProcess };
+    initialized: () => initialized, parserCalls: () => parserCalls, state: isolatedProcess, server: () => server, logs };
 }
 
 test("disabled entry retains 404 and the existing GET controller", async (t) => {
@@ -281,12 +284,14 @@ test("configured global administrator sees and changes every organization", asyn
   assert.equal((await f.request("/" + alice.id, { jwt: await token("old-admin", [], ["kommonitor-creator"]) })).status, 404);
 });
 for (const [name, groups, roles, owner, status, code] of [
-  ["uses its sole membership", ["/region/alpha"], [], undefined, 201],
+  ["requires an explicit owner even with sole membership", ["/region/alpha"], [], undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
   ["requires a choice across memberships and managed organizations", ["/alpha"], ["beta.unit-resources-creator"], undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
   ["can choose a membership", ["/alpha"], ["beta.unit-resources-creator"], "alpha", 201],
   ["can choose a managed organization", ["/alpha"], ["beta.unit-resources-creator"], "beta", 201],
-  ["rejects a foreign choice", ["/alpha"], [], "gamma", 403, "FORBIDDEN"],
-  ["cannot create without candidates", [], [], undefined, 403, "FORBIDDEN"],
+  ["can choose an organization without membership", ["/alpha"], [], "gamma", 201],
+  ["requires an explicit owner without candidates", [], [], undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
+  ["can choose any explicit organization without candidates", [], [], "gamma", 201],
+  ["requires an explicit owner even with one resource role", [], ["alpha.unit-resources-creator"], undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
 ]) {
   test("global administrator creation " + name, async (t) => {
     const f = await fixture(t), jwt = await token("admin", groups, ["kommonitor-creator", ...roles]);
@@ -481,4 +486,207 @@ test("enabled configuration fails fast on missing or invalid settings", async ()
     { ...environment(path.join(scratch, randomUUID())), TOPIC_MEDIA_MAX_BYTES: "0" },
     { ...environment(path.join(scratch, randomUUID())), TOPIC_VIEWS_CORS_ORIGINS: origin + "/path" }])
     await assert.rejects(createComposition(env));
+});
+
+// Load only the media module with a filesystem fault double; real fixture data stays isolated.
+async function faultMedia(root, overrides) {
+  const source = await fs.readFile(path.join(__dirname, "../topic-views/media.cjs"), "utf8");
+  const module = { exports: {} };
+  vm.compileFunction(source, ["require", "module"], { filename: "fault-media.cjs" })((name) => {
+    if (name === "node:fs/promises") return { ...fs, ...overrides };
+    if (name === "./contract.cjs") return require("../topic-views/contract.cjs");
+    return require(name);
+  }, module);
+  return new module.exports.MediaStore(root);
+}
+function ioFailure() { return Object.assign(Error("injected storage failure"), { code: "ENOSPC" }); }
+
+test("failed second upload write leaves list and restart usable", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  const root = path.join(f.dataDir, "media");
+  let opens = 0;
+  const media = await faultMedia(root, { open: async (...args) => {
+    if (++opens === 2) throw ioFailure();
+    return fs.open(...args);
+  } });
+  await assert.rejects(media.upload(view.id, "image/png", png), { code: "ENOSPC" });
+  assert.deepEqual(await media.list(view.id), []);
+  await f.close();
+  const restarted = await fixture(t, { dataDir: f.dataDir });
+  assert.deepEqual(await (await restarted.request("/" + view.id + "/media")).json(), { items: [] });
+});
+
+test("interrupted delete resumes on list and restart", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  const metadata = await (await f.request("/" + view.id + "/media", { method: "POST", body: png, type: "image/png" })).json();
+  const media = await faultMedia(path.join(f.dataDir, "media"), { unlink: async (file) => {
+    if (path.basename(file) === metadata.id) throw ioFailure();
+    return fs.unlink(file);
+  } });
+  await assert.rejects(media.remove(view.id, metadata.id), { code: "ENOSPC" });
+  await f.close();
+  const restarted = await fixture(t, { dataDir: f.dataDir });
+  assert.deepEqual(await (await restarted.request("/" + view.id + "/media")).json(), { items: [] });
+});
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  test("enabled entry drains requests and confirms store close for " + signal, async (t) => {
+    let releaseRequest, releaseClose, entered = false, closeCalls = 0;
+    const requestGate = new Promise((r) => { releaseRequest = r; });
+    const closeGate = new Promise((r) => { releaseClose = r; });
+    const active = { handler: async (_req, res) => {
+      entered = true; await requestGate; res.end("drained"); return true;
+    }, close: async () => { closeCalls++; await closeGate; } };
+    const f = await entryApp(t, { TOPIC_VIEWS_ENABLED: "true" }, async () => active);
+    try {
+      const response = fetch(f.url + base, { headers: { Connection: "close" } });
+      for (let i = 0; i < 50 && !entered; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(entered, true);
+      assert.equal(f.state.listenerCount(signal), 1);
+      f.state.emit(signal); f.state.emit(signal);
+      assert.equal(f.server().listening, false);
+      assert.equal(closeCalls, 0);
+      releaseRequest();
+      assert.equal(await (await response).text(), "drained");
+      for (let i = 0; i < 50 && !closeCalls; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(closeCalls, 1);
+      assert.equal(f.state.exitCode, undefined);
+      releaseClose();
+      await f.state.listeners(signal)[0]();
+      assert.deepEqual(f.logs, ["Topic views shutdown complete"]);
+    } finally { releaseRequest(); releaseClose(); }
+  });
+}
+
+for (const stage of ["bytes-staged", "metadata-staged", "bytes-published", "metadata-published"]) {
+  test("startup recovers interrupted upload after " + stage + " and preserves valid media", async (t) => {
+    const f = await fixture(t), view = await f.create();
+    const suffix = "/" + view.id + "/media";
+    const original = await (await f.request(suffix, { method: "POST", body: png, type: "image/png" })).json();
+    let crashed = false, opens = 0, renames = 0;
+    const crash = () => { crashed = true; throw ioFailure(); };
+    const media = await faultMedia(path.join(f.dataDir, "media"), {
+      open: async (...args) => {
+        if (++opens === 2 && stage === "bytes-staged") crash();
+        return fs.open(...args);
+      },
+      rename: async (...args) => {
+        renames++;
+        if ((renames === 1 && stage === "metadata-staged") || (renames === 2 && stage === "bytes-published")) crash();
+        return fs.rename(...args);
+      },
+      rmdir: async (...args) => { if (stage === "metadata-published") crash(); return fs.rmdir(...args); },
+      readdir: async (...args) => { if (crashed) throw ioFailure(); return fs.readdir(...args); },
+    });
+    await assert.rejects(media.upload(view.id, "image/png", png), { code: "ENOSPC" });
+    assert.equal(crashed, true);
+    assert.ok((await fs.readdir(path.join(f.dataDir, "media", view.id))).some((n) => n.startsWith(".upload-")));
+    await f.close();
+    const restarted = await fixture(t, { dataDir: f.dataDir });
+    const listed = await (await restarted.request(suffix)).json();
+    assert.equal(listed.items.length, stage === "metadata-published" ? 2 : 1);
+    assert.ok(listed.items.some((m) => m.id === original.id));
+    for (const item of listed.items)
+      assert.deepEqual(Buffer.from(await (await restarted.request(suffix + "/" + item.id)).arrayBuffer()), png);
+    assert.equal((await fs.readdir(path.join(f.dataDir, "media", view.id))).some((n) => n.startsWith(".")), false);
+  });
+}
+
+for (const stage of ["metadata-rename", "bytes-removed"]) {
+  test("startup resumes interrupted delete after " + stage + " without losing other media", async (t) => {
+    const f = await fixture(t), view = await f.create(), suffix = "/" + view.id + "/media";
+    const original = await (await f.request(suffix, { method: "POST", body: png, type: "image/png" })).json();
+    const removed = await (await f.request(suffix, { method: "POST", body: png, type: "image/png" })).json();
+    const media = await faultMedia(path.join(f.dataDir, "media"), {
+      rename: async (...args) => { await fs.rename(...args); if (stage === "metadata-rename") throw ioFailure(); },
+      unlink: async (file) => { await fs.unlink(file); if (stage === "bytes-removed" && path.basename(file) === removed.id) throw ioFailure(); },
+    });
+    await assert.rejects(media.remove(view.id, removed.id), { code: "ENOSPC" });
+    await f.close();
+    const restarted = await fixture(t, { dataDir: f.dataDir });
+    assert.deepEqual(await (await restarted.request(suffix)).json(), { items: [original] });
+    assert.equal((await restarted.request(suffix + "/" + removed.id)).status, 404);
+    assert.deepEqual(Buffer.from(await (await restarted.request(suffix + "/" + original.id)).arrayBuffer()), png);
+  });
+}
+
+async function sourceSnapshot(root) {
+  const snapshot = [];
+  async function walk(dir, relative = "") {
+    for (const entry of (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const name = relative ? relative + "/" + entry.name : entry.name;
+      if (entry.isDirectory()) {
+        snapshot.push([name, "directory"]);
+        await walk(path.join(dir, entry.name), name);
+      } else snapshot.push([name, (await fs.readFile(path.join(dir, entry.name))).toString("hex")]);
+    }
+  }
+  await walk(root);
+  return snapshot;
+}
+for (const operation of ["upload", "delete"]) {
+  test("offline backup rejects pending " + operation + " without changing its source", async (t) => {
+    const { backupOffline, restoreOffline } = require("../topic-views/backup.cjs");
+    const f = await fixture(t), view = await f.create(), root = path.join(f.dataDir, "media");
+    const suffix = "/" + view.id + "/media";
+    const original = await (await f.request(suffix, { method: "POST", body: png, type: "image/png" })).json();
+    let crashed = false;
+    const media = await faultMedia(root, operation === "upload" ? {
+      rmdir: async () => { crashed = true; throw ioFailure(); },
+      readdir: async (...args) => { if (crashed) throw ioFailure(); return fs.readdir(...args); },
+    } : { rename: async (...args) => { await fs.rename(...args); throw ioFailure(); } });
+    await assert.rejects(operation === "upload" ? media.upload(view.id, "image/png", png) : media.remove(view.id, original.id), { code: "ENOSPC" });
+    await f.close();
+    const backup = path.join(scratch, randomUUID()), restoredDir = path.join(scratch, randomUUID());
+    const before = await sourceSnapshot(f.dataDir);
+    await assert.rejects(backupOffline({ source: f.dataDir, destination: backup, offlineConfirmed: true }), { code: "BACKUP_IO" });
+    assert.deepEqual(await sourceSnapshot(f.dataDir), before);
+    await assert.rejects(fs.stat(backup), { code: "ENOENT" });
+    // Recovery is an intentional service action, never part of source inspection.
+    const recovered = await fixture(t, { dataDir: f.dataDir });
+    const expected = await (await recovered.request(suffix)).json();
+    assert.equal(expected.items.length, operation === "upload" ? 2 : 0);
+    if (operation === "upload") assert.ok(expected.items.some((m) => m.id === original.id));
+    await recovered.close();
+    const clean = await sourceSnapshot(f.dataDir);
+    await backupOffline({ source: f.dataDir, destination: backup, offlineConfirmed: true });
+    assert.deepEqual(await sourceSnapshot(f.dataDir), clean);
+    await restoreOffline({ backup, destination: restoredDir, offlineConfirmed: true });
+    const restored = await fixture(t, { dataDir: restoredDir });
+    assert.deepEqual(await (await restored.request(suffix)).json(), expected);
+    for (const m of expected.items)
+      assert.deepEqual(Buffer.from(await (await restored.request(suffix + "/" + m.id)).arrayBuffer()), png);
+  });
+}
+
+test("entry SIGTERM confirms real store closure before offline backup", async (t) => {
+  const dataDir = path.join(scratch, randomUUID());
+  const f = await entryApp(t, environment(dataDir), require("../topic-views/composition.cjs").createComposition);
+  const headers = { Authorization: "Bearer " + await token(), "Content-Type": "application/json" };
+  const response = await fetch(f.url + base, { method: "POST", headers, body: JSON.stringify({ content: content() }) });
+  assert.equal(response.status, 201);
+  const view = await response.json();
+  const uploaded = await fetch(f.url + base + "/" + view.id + "/media", {
+    method: "POST", headers: { ...headers, "Content-Type": "image/png" }, body: png });
+  assert.equal(uploaded.status, 201);
+  await uploaded.json();
+  await f.state.listeners("SIGTERM")[0]();
+  assert.equal(f.server().listening, false);
+  assert.deepEqual(f.logs, ["Topic views shutdown complete"]);
+  const { backupOffline } = require("../topic-views/backup.cjs");
+  const manifest = await backupOffline({ source: dataDir, destination: path.join(scratch, randomUUID()), offlineConfirmed: true });
+  assert.equal(manifest.files.length, 3);
+});
+
+test("failed shutdown has a failing exit status and never confirms success", async () => {
+  const { installShutdown } = require("../topic-views/shutdown.cjs");
+  const runtime = new EventEmitter(), logs = [];
+  let closes = 0;
+  const shutdown = installShutdown({ process: runtime, server: { close: (done) => done() },
+    service: { close: async () => { closes++; throw ioFailure(); } },
+    logger: { log: (s) => logs.push(s), error: (s) => logs.push(s) } });
+  await Promise.all([shutdown(), shutdown()]);
+  assert.equal(closes, 1);
+  assert.equal(runtime.exitCode, 1);
+  assert.deepEqual(logs, ["Topic views shutdown failed"]);
 });

@@ -58,9 +58,11 @@ if (JSON.parse(process.env.KEYCLOAK_ENABLED)) {
   app.use('/config/client-filter-config', checkProtectionClientConfig);
 }
 
-function start() {
+function start(service) {
 oasTools.initialize(app).then(() => {
-  http.createServer(app).listen(serverPort, () => function () {
+  const server = http.createServer(app);
+  if (service) require('./topic-views/shutdown.cjs').installShutdown({ server, service, process, logger: console });
+  server.listen(serverPort, () => function () {
     console.log('Your server is listening on port %d (http://localhost:%d)', serverPort, serverPort);
     console.log('Swagger-ui is available on http://localhost:%d/docs', serverPort);
   });

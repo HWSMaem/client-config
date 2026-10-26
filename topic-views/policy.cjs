@@ -31,7 +31,11 @@ function createPolicy({ globalAdminRole } = {}) {
   }
   function ownerOrganization(p, requested) {
     if (requested !== undefined && !text(requested)) fail();
-    const candidates = [...new Set([...managedOrganizations(p), ...(admin(p) ? p.groups : [])])];
+    if (admin(p)) {
+      if (requested === undefined) fail("OWNER_ORGANIZATION_REQUIRED");
+      return requested;
+    }
+    const candidates = [...new Set(managedOrganizations(p))];
     if (!candidates.length) fail("FORBIDDEN", 403);
     if (requested !== undefined) {
       if (!candidates.includes(requested)) fail("FORBIDDEN", 403);

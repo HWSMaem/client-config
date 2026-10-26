@@ -157,17 +157,26 @@ Sind beide gesetzt, müssen beide passen. Bearer-JWTs werden mit RS256 geprüft.
 `TOPIC_VIEWS_CORS_ORIGINS` enthält kommaseparierte exakte Origins ohne Pfad, standardmäßig keine.
 `KOMMONITOR_ADMIN_ROLENAME` ist bei aktiviertem Modul Pflicht und benennt die globale Admin-Realmrolle.
 Die bestehenden Realmrollen `<organisation>.unit-resources-creator` und `<organisation>.client-resources-creator` bestimmen die verwalteten Organisationen; `groups` liefert Mitgliedschaften über den letzten Pfadteil.
-Jede Ansicht gehört genau einer Organisation, beim Anlegen aus den verwalteten Organisationen gewählt (`ownerOrganization`, bei genau einem Kandidaten automatisch).
+Jede Ansicht gehört genau einer Organisation. Ressourcenverwalter wählen beim Anlegen aus ihren verwalteten Organisationen (`ownerOrganization`, bei genau einem Kandidaten automatisch).
+Globale Admins müssen `ownerOrganization` explizit angeben und dürfen jede nichtleere Organisation wählen, auch ohne Gruppenmitgliedschaft oder Ressourcenrolle.
 Zugriff haben Mitglieder und Ressourcenverwalter dieser Organisation sowie globale Admins; Bilder erben die Rechte ihrer Ansicht.
 `TOPIC_MEDIA_MAX_BYTES` hat die Vorgabe 5242880, `TOPIC_MEDIA_MAX_PER_VIEW` die Vorgabe 50.
 Uploads sind Rohbytes mit exakt `image/png`, `image/jpeg` oder `image/webp` und passenden Magic Bytes.
 JSON-Bodies für Ansichten sind auf 1048576 Bytes begrenzt.
 Ansichten liegen in `views.db`, Medien samt JSON-Metadaten unter `media/<viewId>/<mediaId>`.
 Das Datenverzeichnis gehört genau einem Prozess. Schreibvorgänge werden serialisiert.
+Uploads verwenden ausschließlich `.upload-<mediaId>` als Zwischenverzeichnis. Die finale JSON-Datei veröffentlicht das vollständige Dateipaar.
+Löschen benennt die JSON-Datei zunächst in `.delete-<mediaId>.json` um. Unterbrochene Vorgänge werden vor Zugriff und beim Start wiederaufgenommen.
+Unveröffentlichte Uploads werden entfernt, veröffentlichte gültige Dateipaare bleiben erhalten. Unbekannte Dateien und beschädigte veröffentlichte Daten führen weiterhin zu einem Speicherfehler.
+Das ist Wiederaufnahme nach Prozessabbruch, keine nachgewiesene Stromausfallgarantie für Verzeichniseinträge.
 Für Sicherung und Restore zuerst den Dienst stoppen und währenddessen gestoppt lassen.
+Bei aktiviertem Modul behandeln `SIGTERM` und `SIGINT` den geordneten Abschluss. Der HTTP-Server nimmt keine neuen Verbindungen an, laufende Antworten werden abgewartet, dann wird der Store geschlossen und kompakt geschrieben.
+Erst die Meldung `Topic views shutdown complete` bestätigt den erfolgreichen Abschluss. Bei `Topic views shutdown failed` endet der Prozess mit Fehlerstatus, eine Sicherungsfreigabe ist daraus nicht ableitbar.
+Der Betreiber muss sicherstellen, dass das Signal den Node-Prozess erreicht, und auf dessen Ende warten. Hängende Anfragen können den Abschluss verzögern.
 `node topic-views/backup-cli.cjs backup <absolutes Datenverzeichnis> <neues Sicherungsverzeichnis> --offline-confirmed`
 `node topic-views/backup-cli.cjs restore <absolutes Sicherungsverzeichnis> <neues Datenverzeichnis> --offline-confirmed`
 Die gemeinsame Sicherung prüft Ansichten und Medien mit SHA-256, vorhandene Ziele bleiben geschützt.
+Sicherung und Restore verändern ihre Quelle nicht. Ausstehende Upload- oder Löschmarker führen zum Abbruch. In diesem Fall zuerst den Dienst bewusst zur Wiederaufnahme starten und anschließend wieder geordnet schließen, dann erneut sichern.
 Die Offlinebestätigung ersetzt keine prozessübergreifende Sperre. Unvollständige Ziele nach Fehlern prüfen.
 Kein öffentlicher Abruf, kein Multipart-Upload, keine Bilddekodierung und keine Mehrprozessunterstützung.
 Rechte sind vorläufig und fachlich zu bestätigen. TLS, Proxygrenzen und Betriebsfreigabe bleiben Betreiberaufgaben.
