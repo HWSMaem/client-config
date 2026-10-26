@@ -144,6 +144,34 @@ The technical lead of the whole [KomMonitor](http://kommonitor.de) spatial data 
 ### Branching
 The `master` branch contains latest stable releases. The `develop` branch is the main development branch that will be merged into the `master` branch from time to time. Any other branch focuses certain bug fixes or feature requests.
 
+### Zentrale Themenansichten und Medien
+
+Aktivieren mit `TOPIC_VIEWS_ENABLED=true`, sonst bleibt der Dienst unverändert.
+Die zusätzliche API liegt unter `/api/topic-views`, vor Uploadparser und Bestands-CORS.
+Die Laufzeit benötigt globales WebCrypto, lokal geprüft mit Node.js 24.16.0.
+Pflicht sind `TOPIC_VIEWS_DATA_DIR` (absolutes, dauerhaftes Datenverzeichnis),
+`TOPIC_VIEWS_JWT_ISSUER` (exakter Issuer) und `TOPIC_VIEWS_JWKS_URL` (separate JWKS-URL).
+Im Container muss das persistente Datenverzeichnis für den Dienstbenutzer `node` beschreibbar sein.
+Zusätzlich `TOPIC_VIEWS_JWT_AUDIENCE` oder `TOPIC_VIEWS_JWT_AZP` setzen.
+Sind beide gesetzt, müssen beide passen. Bearer-JWTs werden mit RS256 geprüft.
+`TOPIC_VIEWS_CORS_ORIGINS` enthält kommaseparierte exakte Origins ohne Pfad, standardmäßig keine.
+`TOPIC_VIEWS_EDITOR_ROLES` hat die Vorgabe `kommonitor-creator,kommonitor-publisher,kommonitor-editor`.
+`TOPIC_VIEWS_ADMIN_ROLE` hat die Vorgabe `kommonitor-creator`.
+Eigentümer und Organisationsmitglieder mit Editorrolle sowie globale Admins dürfen zugreifen.
+Organisationen stammen aus dem letzten Pfadteil von `groups` beim Anlegen.
+`TOPIC_MEDIA_MAX_BYTES` hat die Vorgabe 5242880, `TOPIC_MEDIA_MAX_PER_VIEW` die Vorgabe 50.
+Uploads sind Rohbytes mit exakt `image/png`, `image/jpeg` oder `image/webp` und passenden Magic Bytes.
+JSON-Bodies für Ansichten sind auf 1048576 Bytes begrenzt.
+Ansichten liegen in `views.db`, Medien samt JSON-Metadaten unter `media/<viewId>/<mediaId>`.
+Das Datenverzeichnis gehört genau einem Prozess. Schreibvorgänge werden serialisiert.
+Für Sicherung und Restore zuerst den Dienst stoppen und währenddessen gestoppt lassen.
+`node topic-views/backup-cli.cjs backup <absolutes Datenverzeichnis> <neues Sicherungsverzeichnis> --offline-confirmed`
+`node topic-views/backup-cli.cjs restore <absolutes Sicherungsverzeichnis> <neues Datenverzeichnis> --offline-confirmed`
+Die gemeinsame Sicherung prüft Ansichten und Medien mit SHA-256, vorhandene Ziele bleiben geschützt.
+Die Offlinebestätigung ersetzt keine prozessübergreifende Sperre. Unvollständige Ziele nach Fehlern prüfen.
+Kein öffentlicher Abruf, kein Multipart-Upload, keine Bilddekodierung und keine Mehrprozessunterstützung.
+Rechte sind vorläufig und fachlich zu bestätigen. TLS, Proxygrenzen und Betriebsfreigabe bleiben Betreiberaufgaben.
+
 ## Third Party Dependencies
 We use [license-checker](https://www.npmjs.com/package/license-checker) to gain insight about used third party libs. I.e. install globally via ```npm install -g license-checker```, navigate to root of the project and then perform ```license-checker --json --out ThirdParty.json``` to create/overwrite the respective file in JSON format.
 

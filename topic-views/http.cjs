@@ -1,0 +1,126 @@
+"use strict";
+const { TextDecoder } = require("node:util");
+const { CoreError, fail, record, uuid } = require("./contract.cjs");
+const { boundedBody, types } = require("./media.cjs");
+const base = "/api/topic-views";
+function singleHeader(req, name) {
+  const count = req.rawHeaders.filter((v, i) => i % 2 === 0 && v.toLowerCase() === name).length;
+  return count > 1 ? null : req.headers[name];
+}
+function send(res, status, body) {
+  res.statusCode = status;
+  if (body !== undefined) res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(body === undefined ? undefined : JSON.stringify(body));
+}
+async function readJson(req, allowed) {
+  if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(singleHeader(req, "content-type") || ""))
+    fail("UNSUPPORTED_MEDIA_TYPE", 415);
+  const bytes = await boundedBody(req, 1048576);
+  let text, body;
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { fail("INVALID_UTF8"); }
+  try { body = JSON.parse(text); } catch { fail("INVALID_JSON"); }
+  if (!record(body) || Object.keys(body).some((key) => !allowed.includes(key))) fail("INVALID_INPUT");
+  return body;
+}
+function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
+  return async (req, res) => {
+    const raw = req.url;
+    if (!raw.startsWith(base) || (raw.length > base.length && !["/", "?", "#", "%", "\\"].includes(raw[base.length]))) return false;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Vary", "Origin");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    let isMedia = false;
+    try {
+      if (/[?%#\\]/.test(raw) || raw.includes("//") || raw.split("/").some((p) => p === "." || p === "..")) fail("INVALID_TARGET");
+      const parts = raw.slice(base.length).split("/").slice(1);
+      const [viewId, segment, mediaId] = parts;
+      isMedia = segment === "media";
+      if ((parts.length && !uuid(viewId)) || (parts.length > 1 && !isMedia) || parts.length > 3 ||
+          (isMedia && parts.length === 3 && !uuid(mediaId))) fail("NOT_FOUND", 404);
+      const methods = isMedia
+        ? (mediaId ? ["GET", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"])
+        : (viewId ? ["GET", "PUT", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"]);
+      const origin = singleHeader(req, "origin");
+      if (origin !== undefined) {
+        if (!allowedOrigins.includes(origin)) fail("ORIGIN_FORBIDDEN", 403);
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Expose-Headers", "Location");
+      }
+      if (req.method === "OPTIONS") {
+        const method = singleHeader(req, "access-control-request-method");
+        const value = singleHeader(req, "access-control-request-headers");
+        const headers = typeof value === "string" ? value.toLowerCase().split(",").map((v) => v.trim()) : [];
+        if (!origin || !methods.includes(method) || method === "OPTIONS" || value === null ||
+            headers.some((h) => !["authorization", "content-type"].includes(h)) || new Set(headers).size !== headers.length)
+          fail("PREFLIGHT_FORBIDDEN", 403);
+        if (req.headers["transfer-encoding"] || Number(req.headers["content-length"] || 0)) fail("UNEXPECTED_BODY");
+        res.setHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers");
+        res.setHeader("Access-Control-Allow-Methods", method);
+        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        send(res, 204);
+        return true;
+      }
+      const match = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/i.exec(singleHeader(req, "authorization") || "");
+      if (!match) fail("UNAUTHORIZED", 401);
+      let principal;
+      try { principal = await authenticate(match[1]); } catch { fail("AUTH_UNAVAILABLE", 503); }
+      if (!principal) fail("UNAUTHORIZED", 401);
+      if (!methods.includes(req.method)) {
+        res.setHeader("Allow", methods.join(", "));
+        fail("METHOD_NOT_ALLOWED", 405);
+      }
+      if (["if-match", "if-none-match", "if-unmodified-since", "if-modified-since"].some((h) => req.headers[h] !== undefined))
+        fail("UNSUPPORTED_CONDITION");
+      if (req.headers["content-encoding"] && req.headers["content-encoding"] !== "identity") fail("UNSUPPORTED_MEDIA_TYPE", 415);
+      if ((req.method === "GET" || (isMedia && req.method === "DELETE")) &&
+          (req.headers["transfer-encoding"] || Number(req.headers["content-length"] || 0))) fail("UNEXPECTED_BODY");
+      if (isMedia) {
+        await core.get(principal, viewId); // Read/write ACL is identical and checked before body parsing.
+        if (req.method === "POST") {
+          const type = singleHeader(req, "content-type");
+          if (!types.includes(type)) fail("UNSUPPORTED_MEDIA_TYPE", 415);
+          const metadata = await media.upload(viewId, type, await boundedBody(req, media.maxBytes));
+          res.setHeader("Location", `${base}/${viewId}/media/${metadata.id}`);
+          send(res, 201, metadata);
+        } else if (req.method === "GET" && !mediaId) send(res, 200, { items: await media.list(viewId) });
+        else if (req.method === "GET") {
+          const { bytes, metadata } = await media.get(viewId, mediaId);
+          res.setHeader("Content-Type", metadata.contentType);
+          res.setHeader("Content-Length", bytes.length);
+          res.setHeader("Cache-Control", "private, no-store");
+          res.setHeader("Content-Security-Policy", "default-src 'none'");
+          res.setHeader("Content-Disposition", "inline");
+          res.statusCode = 200;
+          res.end(bytes);
+        } else { await media.remove(viewId, mediaId); send(res, 204); }
+      } else if (req.method === "GET") send(res, 200, viewId ? await core.get(principal, viewId) : await core.list(principal));
+      else {
+        const allowed = req.method === "POST" ? ["content"] : req.method === "PUT" ? ["content", "expectedRevision"] : ["expectedRevision"];
+        const body = await readJson(req, allowed);
+        if (req.method === "POST") {
+          const item = await core.create(principal, { content: body.content, ownerId: principal.subject,
+            permissions: principal.groups.map((orgId) => ({ orgId, level: "creator" })) });
+          res.setHeader("Location", `${base}/${item.id}`);
+          send(res, 201, item);
+        } else if (req.method === "PUT") send(res, 200, await core.update(principal, viewId, body.content, body.expectedRevision));
+        else {
+          const result = await core.delete(principal, viewId, body.expectedRevision);
+          await media.removeView(viewId);
+          send(res, 200, result);
+        }
+      }
+    } catch (error) {
+      const missing = isMedia && error.code === "ENOENT";
+      const known = error instanceof CoreError;
+      const status = missing ? 404 : known ? error.status : 503;
+      const code = missing ? "NOT_FOUND" : known ? error.code : "STORE_UNAVAILABLE";
+      if (status === 401) res.setHeader("WWW-Authenticate", "Bearer");
+      send(res, status, isMedia ? { code, message: status === 503 ? "Service unavailable" : "Request rejected" } : { error: { code } });
+    }
+    // Rejected uploads must never fall through to Express' global multipart parser.
+    if (!req.complete) req.resume();
+    return true;
+  };
+}
+module.exports = { createTopicViewHandler };

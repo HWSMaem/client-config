@@ -24,6 +24,13 @@ var options = {
 };
 
 var app = express();
+const topicViews = process.env.TOPIC_VIEWS_ENABLED === 'true'
+  ? require('./topic-views/composition.cjs').createComposition(process.env)
+  : null;
+if (topicViews) app.use((req, res, next) => {
+  topicViews.then(service => service.handler(req, res))
+    .then(handled => { if (!handled) next(); }).catch(next);
+});
 app.use(fileUpload());
 
 const corsOptions = {
@@ -51,9 +58,16 @@ if (JSON.parse(process.env.KEYCLOAK_ENABLED)) {
   app.use('/config/client-filter-config', checkProtectionClientConfig);
 }
 
+function start() {
 oasTools.initialize(app).then(() => {
   http.createServer(app).listen(serverPort, () => function () {
     console.log('Your server is listening on port %d (http://localhost:%d)', serverPort, serverPort);
     console.log('Swagger-ui is available on http://localhost:%d/docs', serverPort);
   });
 });
+}
+if (topicViews) topicViews.then(start).catch(() => {
+  console.error('Topic views startup failed');
+  process.exitCode = 1;
+});
+else start();
