@@ -96,11 +96,10 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
         } else { await media.remove(viewId, mediaId); send(res, 204); }
       } else if (req.method === "GET") send(res, 200, viewId ? await core.get(principal, viewId) : await core.list(principal));
       else {
-        const allowed = req.method === "POST" ? ["content"] : req.method === "PUT" ? ["content", "expectedRevision"] : ["expectedRevision"];
+        const allowed = req.method === "POST" ? ["content", "ownerOrganization"] : req.method === "PUT" ? ["content", "expectedRevision"] : ["expectedRevision"];
         const body = await readJson(req, allowed);
         if (req.method === "POST") {
-          const item = await core.create(principal, { content: body.content, ownerId: principal.subject,
-            permissions: principal.groups.map((orgId) => ({ orgId, level: "creator" })) });
+          const item = await core.create(principal, body);
           res.setHeader("Location", `${base}/${item.id}`);
           send(res, 201, item);
         } else if (req.method === "PUT") send(res, 200, await core.update(principal, viewId, body.content, body.expectedRevision));

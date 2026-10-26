@@ -39,8 +39,7 @@ function config(env) {
     if (!["http:", "https:"].includes(url.protocol) || url.origin !== origin) throw Error("Exact HTTP origins required");
   }
   const options = { dataDir, issuer, jwksUrl, audience, azp, allowedOrigins,
-    editorRoles: (env.TOPIC_VIEWS_EDITOR_ROLES ?? "kommonitor-creator,kommonitor-publisher,kommonitor-editor").split(",").map((v) => v.trim()),
-    globalAdminRole: env.TOPIC_VIEWS_ADMIN_ROLE ?? "kommonitor-creator",
+    globalAdminRole: required(env, "KOMMONITOR_ADMIN_ROLENAME"),
     maxBytes: positive(env.TOPIC_MEDIA_MAX_BYTES, 5242880, "TOPIC_MEDIA_MAX_BYTES"),
     maxPerView: positive(env.TOPIC_MEDIA_MAX_PER_VIEW, 50, "TOPIC_MEDIA_MAX_PER_VIEW") };
   createPolicy(options);

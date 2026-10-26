@@ -1,21 +1,10 @@
 "use strict";
 const { fail, record, jsonCopy } = require("./contract.cjs");
 const text = (v) => typeof v === "string" && v.length > 0 && v.trim() === v;
-const defaults = [
-  "kommonitor-creator",
-  "kommonitor-publisher",
-  "kommonitor-editor",
-];
-// ownerId is the creator subject; permissions freeze all creator organizations.
+// ownerId is the creator subject; permissions hold exactly one owner organization.
 // The envelope shape stays compatible with the original HTTP/fetch contract.
-function createPolicy({ globalAdminRole, editorRoles = defaults } = {}) {
-  if (
-    !text(globalAdminRole) ||
-    !Array.isArray(editorRoles) ||
-    !editorRoles.length ||
-    !editorRoles.every(text)
-  )
-    fail("INVALID_POLICY");
+function createPolicy({ globalAdminRole } = {}) {
+  if (!text(globalAdminRole)) fail("INVALID_POLICY");
   function principal(value) {
     const p = jsonCopy(value);
     if (
@@ -31,34 +20,49 @@ function createPolicy({ globalAdminRole, editorRoles = defaults } = {}) {
     return p;
   }
   const admin = (p) => p.realmRoles.includes(globalAdminRole);
-  const editor = (p) => p.realmRoles.some((r) => editorRoles.includes(r));
+  function managedOrganizations(p) {
+    return p.realmRoles.flatMap((role) => {
+      const dot = role.lastIndexOf(".");
+      const orgId = role.slice(0, dot);
+      return dot > 0 && text(orgId) &&
+        ["unit-resources-creator", "client-resources-creator"].includes(role.slice(dot + 1))
+        ? [orgId] : [];
+    });
+  }
+  function ownerOrganization(p, requested) {
+    if (requested !== undefined && !text(requested)) fail();
+    const candidates = [...new Set([...managedOrganizations(p), ...(admin(p) ? p.groups : [])])];
+    if (!candidates.length) fail("FORBIDDEN", 403);
+    if (requested !== undefined) {
+      if (!candidates.includes(requested)) fail("FORBIDDEN", 403);
+      return requested;
+    }
+    if (candidates.length !== 1) fail("OWNER_ORGANIZATION_REQUIRED");
+    return candidates[0];
+  }
   function metadata(ownerId, permissions) {
-    if (!text(ownerId) || !Array.isArray(permissions))
+    if (!text(ownerId) || !Array.isArray(permissions) || permissions.length !== 1)
       fail("INVALID_PERMISSIONS");
-    const copy = jsonCopy(permissions),
-      seen = new Set();
+    const copy = jsonCopy(permissions);
     for (const p of copy) {
       if (
         !record(p) ||
         Object.keys(p).sort().join(",") !== "level,orgId" ||
         !text(p.orgId) ||
-        p.level !== "creator" ||
-        seen.has(p.orgId)
+        p.level !== "creator"
       )
         fail("INVALID_PERMISSIONS");
-      seen.add(p.orgId);
     }
     return copy;
   }
   return {
     principal,
     metadata,
-    manages: editor,
+    ownerOrganization,
     object: (p, item) =>
       admin(p) ||
-      (editor(p) &&
-        (p.subject === item.ownerId ||
-          item.permissions.some((a) => p.groups.includes(a.orgId)))),
+      item.permissions.some((a) =>
+        p.groups.includes(a.orgId) || managedOrganizations(p).includes(a.orgId)),
   };
 }
 module.exports = { createPolicy };

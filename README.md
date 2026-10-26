@@ -155,10 +155,10 @@ Im Container muss das persistente Datenverzeichnis für den Dienstbenutzer `node
 Zusätzlich `TOPIC_VIEWS_JWT_AUDIENCE` oder `TOPIC_VIEWS_JWT_AZP` setzen.
 Sind beide gesetzt, müssen beide passen. Bearer-JWTs werden mit RS256 geprüft.
 `TOPIC_VIEWS_CORS_ORIGINS` enthält kommaseparierte exakte Origins ohne Pfad, standardmäßig keine.
-`TOPIC_VIEWS_EDITOR_ROLES` hat die Vorgabe `kommonitor-creator,kommonitor-publisher,kommonitor-editor`.
-`TOPIC_VIEWS_ADMIN_ROLE` hat die Vorgabe `kommonitor-creator`.
-Eigentümer und Organisationsmitglieder mit Editorrolle sowie globale Admins dürfen zugreifen.
-Organisationen stammen aus dem letzten Pfadteil von `groups` beim Anlegen.
+`KOMMONITOR_ADMIN_ROLENAME` ist bei aktiviertem Modul Pflicht und benennt die globale Admin-Realmrolle.
+Die bestehenden Realmrollen `<organisation>.unit-resources-creator` und `<organisation>.client-resources-creator` bestimmen die verwalteten Organisationen; `groups` liefert Mitgliedschaften über den letzten Pfadteil.
+Jede Ansicht gehört genau einer Organisation, beim Anlegen aus den verwalteten Organisationen gewählt (`ownerOrganization`, bei genau einem Kandidaten automatisch).
+Zugriff haben Mitglieder und Ressourcenverwalter dieser Organisation sowie globale Admins; Bilder erben die Rechte ihrer Ansicht.
 `TOPIC_MEDIA_MAX_BYTES` hat die Vorgabe 5242880, `TOPIC_MEDIA_MAX_PER_VIEW` die Vorgabe 50.
 Uploads sind Rohbytes mit exakt `image/png`, `image/jpeg` oder `image/webp` und passenden Magic Bytes.
 JSON-Bodies für Ansichten sind auf 1048576 Bytes begrenzt.

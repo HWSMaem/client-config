@@ -43,13 +43,13 @@ after(async () => {
   if (scratch && path.dirname(scratch) === os.tmpdir() && path.basename(scratch).startsWith("topic-views-test-"))
     await fs.rm(scratch, { recursive: true, force: true });
 });
-async function token(sub = "alice", groups = ["/region/alpha"], roles = ["kommonitor-editor"], overrides = {}) {
+async function token(sub = "alice", groups = ["/region/alpha"], roles = ["alpha.unit-resources-creator"], overrides = {}) {
   return new jose.SignJWT({ groups, realm_access: { roles }, typ: "Bearer", azp: "editor", ...overrides })
     .setProtectedHeader({ alg: "RS256", kid: "local" }).setSubject(sub)
     .setIssuer(issuer).setAudience("client-config").setIssuedAt().setExpirationTime("5m").sign(privateKey);
 }
 function environment(dataDir) {
-  return { TOPIC_VIEWS_ENABLED: "true", TOPIC_VIEWS_DATA_DIR: dataDir,
+  return { TOPIC_VIEWS_ENABLED: "true", TOPIC_VIEWS_DATA_DIR: dataDir, KOMMONITOR_ADMIN_ROLENAME: "kommonitor-creator",
     TOPIC_VIEWS_JWT_ISSUER: issuer, TOPIC_VIEWS_JWKS_URL: jwksUrl,
     TOPIC_VIEWS_JWT_AUDIENCE: "client-config", TOPIC_VIEWS_CORS_ORIGINS: origin,
     TOPIC_MEDIA_MAX_BYTES: "32", TOPIC_MEDIA_MAX_PER_VIEW: "2" };
@@ -176,30 +176,32 @@ test("enabled entry fails before OAS or listening when configuration is missing"
   assert.equal(f.initialized(), 0);
   assert.equal(f.state.exitCode, 1);
 });
-test("CRUD, organization sharing, owner and administrator permissions", async (t) => {
+test("CRUD uses resource roles and permits organization members without roles", async (t) => {
   const f = await fixture(t);
   const alice = await f.create();
-  const bobJwt = await token("bob", ["/beta"]);
+  const bobJwt = await token("bob", ["/beta"], ["beta.client-resources-creator"]);
   const bob = await f.create(bobJwt);
   assert.equal(alice.ownerId, "alice");
   assert.deepEqual(alice.permissions, [{ orgId: "alpha", level: "creator" }]);
   assert.deepEqual((await (await f.request()).json()).map((i) => i.id), [alice.id]);
   assert.deepEqual((await (await f.request("", { jwt: bobJwt })).json()).map((i) => i.id), [bob.id]);
-  for (const jwt of [await token("colleague"), await token("alice", []), await token("admin", [], ["kommonitor-creator"])])
+  const member = await token("colleague", ["/region/alpha"], []);
+  for (const jwt of [member, await token("manager", [], ["alpha.client-resources-creator"]), await token("admin", [], ["kommonitor-creator"])])
     assert.equal((await f.request("/" + alice.id, { jwt })).status, 200);
-  const updated = await f.request("/" + alice.id, { method: "PUT",
+  const updated = await f.request("/" + alice.id, { method: "PUT", jwt: member,
     body: { expectedRevision: alice.revision, content: { ...alice.content, question: "Changed" } } });
   assert.equal(updated.status, 200);
   const saved = await updated.json();
   assert.notEqual(saved.revision, alice.revision);
-  const deleted = await f.request("/" + alice.id, { method: "DELETE", body: { expectedRevision: saved.revision } });
+  const deleted = await f.request("/" + alice.id, { method: "DELETE", jwt: member, body: { expectedRevision: saved.revision } });
   assert.equal(deleted.status, 200);
   assert.deepEqual(await deleted.json(), { id: alice.id, deleted: true });
 });
 test("foreign view and media access is concealed with 404", async (t) => {
   const f = await fixture(t), view = await f.create();
   const media = await (await f.request(`/${view.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
-  for (const jwt of [await token("bob", ["/beta"]), await token("reader", ["/alpha"], [])]) {
+  for (const jwt of [await token("bob", ["/beta"], ["beta.unit-resources-creator"]),
+    await token("alice", [], []), await token("parent", [], ["region.client-resources-creator"])]) {
     for (const suffix of [`/${view.id}`, `/${view.id}/media`, `/${view.id}/media/${media.id}`])
       assert.equal((await f.request(suffix, { jwt })).status, 404);
     assert.equal((await f.request(`/${view.id}/media`, { jwt, method: "POST", body: png, type: "image/png" })).status, 404);
@@ -209,6 +211,116 @@ test("foreign view and media access is concealed with 404", async (t) => {
         ...(method === "PUT" ? { content: view.content } : {}), expectedRevision: view.revision } })).status, 404);
   }
 });
+for (const [name, subject, groups, realmRoles, allowed] of [
+  ["members without roles", "member", ["alpha"], [], true],
+  ["resource managers without membership", "manager", [], ["alpha.client-resources-creator"], true],
+  ["creator subject alone", "alice", [], [], false],
+]) {
+  test("object policy for " + name, () => {
+    const policy = require("../topic-views/policy.cjs").createPolicy({ globalAdminRole: "kommonitor-creator" });
+    assert.equal(policy.object(policy.principal({ subject, groups, realmRoles }),
+      { ownerId: "alice", permissions: [{ orgId: "alpha", level: "creator" }] }), allowed);
+  });
+}
+for (const role of ["unit-resources-creator", "client-resources-creator"]) {
+  test(role + " creates for the exact organization split at the last dot", async (t) => {
+    const f = await fixture(t);
+    const view = await f.create(await token("manager", ["/unrelated"], ["region.alpha." + role]));
+    assert.deepEqual(view.permissions, [{ orgId: "region.alpha", level: "creator" }]);
+    assert.equal((await f.request("/" + view.id, { jwt: await token("member", ["/path/region.alpha"], []) })).status, 200);
+    assert.equal((await f.request("/" + view.id, { jwt: await token("foreign", ["/alpha"], []) })).status, 404);
+  });
+}
+for (const [name, owner, status, code] of [
+  ["requires a choice", undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
+  ["accepts a managed organization", "beta", 201],
+  ["rejects an unrelated membership", "gamma", 403, "FORBIDDEN"],
+]) {
+  test("multiple managed organizations " + name, async (t) => {
+    const f = await fixture(t);
+    const jwt = await token("manager", ["/gamma"], ["alpha.unit-resources-creator", "beta.client-resources-creator"]);
+    const response = await f.request("", { method: "POST", jwt,
+      body: { content: content(), ...(owner === undefined ? {} : { ownerOrganization: owner }) } });
+    assert.equal(response.status, status);
+    const body = await response.json();
+    if (code) assert.equal(body.error.code, code);
+    else assert.deepEqual(body.permissions, [{ orgId: "beta", level: "creator" }]);
+  });
+}
+test("both resource roles for one organization count as one candidate", async (t) => {
+  const f = await fixture(t);
+  const view = await f.create(await token("manager", [], ["alpha.unit-resources-creator", "alpha.client-resources-creator"]));
+  assert.deepEqual(view.permissions, [{ orgId: "alpha", level: "creator" }]);
+});
+test("membership alone cannot create with or without an owner choice", async (t) => {
+  const f = await fixture(t), jwt = await token("member", ["/alpha"], []);
+  for (const choice of [{}, { ownerOrganization: "alpha" }]) {
+    const response = await f.request("", { method: "POST", jwt, body: { content: content(), ...choice } });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error.code, "FORBIDDEN");
+  }
+});
+test("owner organization must be a nonempty string", async (t) => {
+  const f = await fixture(t);
+  for (const ownerOrganization of [null, 7, [], {}, "", " alpha "]) {
+    const response = await f.request("", { method: "POST", body: { content: content(), ownerOrganization } });
+    assert.equal(response.status, 400);
+  }
+});
+test("configured global administrator sees and changes every organization", async (t) => {
+  const f = await fixture(t, { env: { KOMMONITOR_ADMIN_ROLENAME: "existing-admin" } });
+  const alice = await f.create(), bob = await f.create(await token("bob", [], ["beta.client-resources-creator"]));
+  const jwt = await token("admin", [], ["existing-admin"]);
+  const listed = await f.request("", { jwt });
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).map((item) => item.id).sort(), [alice.id, bob.id].sort());
+  const updated = await f.request("/" + alice.id, { method: "PUT", jwt,
+    body: { content: { ...alice.content, question: "Admin change" }, expectedRevision: alice.revision } });
+  assert.equal(updated.status, 200);
+  assert.equal((await f.request("/" + bob.id, { method: "DELETE", jwt, body: { expectedRevision: bob.revision } })).status, 200);
+  assert.equal((await f.request("/" + alice.id, { jwt: await token("old-admin", [], ["kommonitor-creator"]) })).status, 404);
+});
+for (const [name, groups, roles, owner, status, code] of [
+  ["uses its sole membership", ["/region/alpha"], [], undefined, 201],
+  ["requires a choice across memberships and managed organizations", ["/alpha"], ["beta.unit-resources-creator"], undefined, 400, "OWNER_ORGANIZATION_REQUIRED"],
+  ["can choose a membership", ["/alpha"], ["beta.unit-resources-creator"], "alpha", 201],
+  ["can choose a managed organization", ["/alpha"], ["beta.unit-resources-creator"], "beta", 201],
+  ["rejects a foreign choice", ["/alpha"], [], "gamma", 403, "FORBIDDEN"],
+  ["cannot create without candidates", [], [], undefined, 403, "FORBIDDEN"],
+]) {
+  test("global administrator creation " + name, async (t) => {
+    const f = await fixture(t), jwt = await token("admin", groups, ["kommonitor-creator", ...roles]);
+    const response = await f.request("", { method: "POST", jwt,
+      body: { content: content(), ...(owner === undefined ? {} : { ownerOrganization: owner }) } });
+    assert.equal(response.status, status);
+    const body = await response.json();
+    if (code) assert.equal(body.error.code, code);
+    else assert.deepEqual(body.permissions, [{ orgId: owner || "alpha", level: "creator" }]);
+  });
+}
+test("members and resource managers inherit media read and write rights", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  for (const jwt of [await token("member", ["/parent/alpha"], []),
+    await token("manager", [], ["alpha.client-resources-creator"]), await token("admin", [], ["kommonitor-creator"])]) {
+    const suffix = `/${view.id}/media`;
+    const upload = await f.request(suffix, { method: "POST", jwt, body: png, type: "image/png" });
+    assert.equal(upload.status, 201);
+    const media = await upload.json();
+    assert.equal((await f.request(suffix, { jwt })).status, 200);
+    assert.equal((await f.request(suffix + "/" + media.id, { jwt })).status, 200);
+    assert.equal((await f.request(suffix + "/" + media.id, { method: "DELETE", jwt })).status, 204);
+    const listed = await f.request("", { jwt });
+    assert.equal(listed.status, 200);
+    assert.deepEqual((await listed.json()).map((item) => item.id), [view.id]);
+  }
+});
+for (const value of [undefined, "", " existing-admin "]) {
+  test("enabled module rejects missing or invalid existing admin role " + JSON.stringify(value), async () => {
+    const { createComposition } = require("../topic-views/composition.cjs");
+    await assert.rejects(createComposition({ ...environment(path.join(scratch, randomUUID())), KOMMONITOR_ADMIN_ROLENAME: value }),
+      /KOMMONITOR_ADMIN_ROLENAME/);
+  });
+}
 test("stale and concurrent revisions return 409", async (t) => {
   const f = await fixture(t), view = await f.create();
   const results = await Promise.all([1, 2].map(() => f.request("/" + view.id, {
@@ -341,7 +453,7 @@ test("JWT validates signature, issuer, expiry and audience or azp independently"
   }
   for (const payload of [{ iss: "https://wrong.example" }, { exp: 1 }, { aud: "wrong" }]) {
     const jwt = await new jose.SignJWT({ sub: "alice", iss: issuer, aud: "client-config", exp: Math.floor(Date.now() / 1000) + 60,
-      realm_access: { roles: ["kommonitor-editor"] }, groups: [], ...payload })
+      realm_access: { roles: ["alpha.unit-resources-creator"] }, groups: [], ...payload })
       .setProtectedHeader({ alg: "RS256", kid: "local" }).sign(privateKey);
     assert.equal((await f.request("", { jwt })).status, 401);
   }

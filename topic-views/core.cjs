@@ -14,7 +14,6 @@ const { createPolicy } = require("./policy.cjs");
 function createTopicViewCore({
   store,
   globalAdminRole,
-  editorRoles,
 }) {
   if (
     !store ||
@@ -23,7 +22,7 @@ function createTopicViewCore({
     )
   )
     fail("INVALID_STORE");
-  const policy = createPolicy({ globalAdminRole, editorRoles });
+  const policy = createPolicy({ globalAdminRole });
   async function storage(method, ...args) {
     try {
       return await store[method](...args);
@@ -71,19 +70,15 @@ function createTopicViewCore({
       if (
         !record(input) ||
         Object.keys(input).some(
-          (key) => !["content", "ownerId", "permissions"].includes(key),
+          (key) => !["content", "ownerOrganization"].includes(key),
         )
       )
         fail();
-      const { content, ownerId, permissions = [] } = input;
-      const acl = policy.metadata(ownerId, permissions);
-      if (
-        ownerId !== p.subject ||
-        JSON.stringify(acl) !==
-          JSON.stringify(p.groups.map((orgId) => ({ orgId, level: "creator" })))
-      )
-        fail();
-      if (!policy.manages(p, ownerId)) fail("FORBIDDEN", 403);
+      const { content, ownerOrganization } = input;
+      const ownerId = p.subject;
+      const acl = policy.metadata(ownerId, [
+        { orgId: policy.ownerOrganization(p, ownerOrganization), level: "creator" },
+      ]);
       const id = randomUUID();
       const item = {
         id,
