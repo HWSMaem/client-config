@@ -59,14 +59,19 @@ function createPolicy({ globalAdminRole } = {}) {
     }
     return copy;
   }
+  function object(p, item, level = "viewer") {
+    if (!p || !["viewer", "editor", "creator"].includes(level)) return false;
+    return admin(p) || item.permissions.some((a) =>
+      p.groups.includes(a.orgId) || managedOrganizations(p).includes(a.orgId));
+  }
   return {
     principal,
     metadata,
     ownerOrganization,
-    object: (p, item) =>
-      admin(p) ||
-      item.permissions.some((a) =>
-        p.groups.includes(a.orgId) || managedOrganizations(p).includes(a.orgId)),
+    object,
+    // Public publication grants only this reader permission, never an object ACL.
+    published: (p, item) => item.content.published === true &&
+      (item.content.isPublic === true || object(p, item, "viewer")),
   };
 }
 module.exports = { createPolicy };

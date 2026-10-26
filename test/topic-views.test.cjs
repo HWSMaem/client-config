@@ -60,6 +60,19 @@ function content() {
     leadIndicator: "", keyStatement: "", interpretation: "", caveat: "", owner: "Editorial",
     ownerMail: "", lastReviewed: "" };
 }
+function completeContent() {
+  return { ...content(), teaser: "Anriss", leadIndicator: "Indikator", leadIndicatorId: "indicator-1",
+    spatialLevel: "Stadtteile", keyStatement: "Befund {jahr}", owner: "Redaktion" };
+}
+async function publicationDraft(f, extra = {}) {
+  const response = await f.request("", { method: "POST", body: { content: { ...completeContent(), ...extra } } });
+  assert.equal(response.status, 201);
+  return response.json();
+}
+async function publish(f, view, extra = {}, options = {}) {
+  return f.request(`/${view.id}/publication`, { method: "POST",
+    body: { expectedRevision: view.revision, published: true, ...extra }, ...options });
+}
 async function fixture(t, options = {}) {
   const dataDir = options.dataDir || path.join(scratch, randomUUID());
   const env = { ...environment(dataDir), ...options.env };
@@ -690,3 +703,332 @@ test("failed shutdown has a failing exit status and never confirms success", asy
   assert.equal(runtime.exitCode, 1);
   assert.deepEqual(logs, ["Topic views shutdown failed"]);
 });
+
+test("publication changes state only through a revision-bound explicit action", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
+  const response = await publish(f, draft);
+  assert.equal(response.status, 200);
+  const saved = await response.json();
+  assert.equal(saved.id, draft.id);
+  assert.notEqual(saved.revision, draft.revision);
+  assert.equal(saved.content.published, true);
+  assert.equal(saved.content.isPublic, false);
+  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
+  assert.deepEqual(await (await f.request(`/published/${draft.id}`)).json(),
+    { id: saved.id, revision: saved.revision, content: saved.content });
+  assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), saved);
+});
+
+for (const field of ["question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]) {
+  test("publication rejects missing required " + field + " without changing the draft", async (t) => {
+    const f = await fixture(t), draft = await publicationDraft(f,
+      field === "leadIndicator" ? { leadIndicator: "", leadIndicatorId: "" } : { [field]: " " });
+    const response = await publish(f, draft, { isPublic: true });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: [field] } });
+    assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
+  });
+}
+
+for (const [name, media, field] of [
+  ["text alternative", { caption: "Bild", altText: " " }, "media.altText"],
+  ["caption", { caption: " ", altText: "Beschreibung" }, "media.caption"],
+  ["unsafe source", { source: "javascript:alert(1)", caption: "Bild", altText: "Beschreibung" }, "media.source"],
+  ["missing video captions", { kind: "video", source: "/film.webm", caption: "Film", altText: "Beschreibung" }, "media.captionsFile"],
+  ["unsafe video captions", { kind: "video", source: "/film.webm", captionsFile: "file:///captions.vtt", caption: "Film", altText: "Beschreibung" }, "media.captionsFile"],
+  ["missing central bytes", { kind: "central", mediaId: "11111111-1111-4111-8111-111111111111", contentType: "image/png", caption: "Bild", altText: "Beschreibung" }, "media.mediaId"],
+]) {
+  test("publication rejects " + name, async (t) => {
+    const f = await fixture(t), draft = await publicationDraft(f, { media });
+    const response = await publish(f, draft);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: [field] } });
+    assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
+  });
+}
+
+test("publication rejects an unknown statement placeholder", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f, { keyStatement: "Befund {unbekannt}" });
+  const response = await publish(f, draft);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: ["keyStatement"] } });
+});
+
+test("publication validates the action body and preserves stored state", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  for (const body of [ {}, { expectedRevision: draft.revision }, { expectedRevision: draft.revision, published: "true" },
+    { expectedRevision: draft.revision, published: true, isPublic: "true" },
+    { expectedRevision: draft.revision, published: false, isPublic: true },
+    { expectedRevision: draft.revision, published: true, ownerId: "other" } ]) {
+    assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body })).status, 400);
+    assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
+  }
+});
+
+test("publication reject stale and concurrent actions without replacing draft inputs", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const updated = await (await f.request(`/${draft.id}`, { method: "PUT", body: {
+    expectedRevision: draft.revision, content: { ...draft.content, question: "Neuer Entwurf" } } })).json();
+  assert.equal((await publish(f, draft, { isPublic: true })).status, 409);
+  assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), updated);
+  const results = await Promise.all([publish(f, updated, { isPublic: true }), publish(f, updated, { isPublic: true })]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const saved = await results.find((r) => r.status === 200).json();
+  assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), saved);
+  assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: {
+    expectedRevision: updated.revision, published: false } })).status, 409);
+  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 200);
+});
+
+test("publication only exposes authorized reader envelopes and never CRUD rights", async (t) => {
+  const f = await fixture(t), publicDraft = await publicationDraft(f), orgDraft = await publicationDraft(f), hidden = await publicationDraft(f);
+  assert.equal((await publish(f, publicDraft, { isPublic: true })).status, 200);
+  assert.equal((await publish(f, orgDraft)).status, 200);
+  const foreign = await token("foreign", ["/beta"], ["beta.client-resources-creator"]);
+  for (const jwt of [null, foreign]) {
+    const listed = await (await f.request("/published", { jwt })).json();
+    assert.deepEqual(listed.map((v) => v.id), [publicDraft.id]);
+    assert.deepEqual(Object.keys(listed[0]).sort(), ["content", "id", "revision"]);
+    assert.equal((await f.request(`/published/${publicDraft.id}`, { jwt })).status, 200);
+    for (const id of [orgDraft.id, hidden.id, randomUUID()])
+      assert.deepEqual(await (await f.request(`/published/${id}`, { jwt })).json(), { error: { code: "NOT_FOUND" } });
+    assert.equal((await f.request(`/${publicDraft.id}`, { jwt })).status, jwt ? 404 : 401);
+    for (const method of ["PUT", "DELETE"])
+      assert.equal((await f.request(`/${publicDraft.id}`, { jwt, method, body: { expectedRevision: publicDraft.revision,
+        ...(method === "PUT" ? { content: publicDraft.content } : {}) } })).status, jwt ? 404 : 401);
+    assert.equal((await publish(f, publicDraft, {}, { jwt })).status, jwt ? 404 : 401);
+  }
+  for (const jwt of [await token("member", ["/alpha"], []), await token("manager", [], ["alpha.client-resources-creator"]),
+    await token("admin", [], ["kommonitor-creator"])]) {
+    const listed = await (await f.request("/published", { jwt })).json();
+    assert.deepEqual(listed.map((v) => v.id).sort(), [publicDraft.id, orgDraft.id].sort());
+  }
+});
+
+test("publication reader authentication failures never become anonymous sessions", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  assert.equal((await publish(f, draft, { isPublic: true })).status, 200);
+  const invalidTokens = ["invalid"];
+  for (const overrides of [{ exp: 1 }, { aud: "wrong" }]) invalidTokens.push(await new jose.SignJWT({
+    sub: "reader", iss: issuer, aud: "client-config", exp: Math.floor(Date.now() / 1000) + 60, ...overrides,
+  }).setProtectedHeader({ alg: "RS256", kid: "local" }).sign(privateKey));
+  for (const jwt of invalidTokens)
+    for (const suffix of ["/published", `/published/${draft.id}`]) {
+      const response = await f.request(suffix, { jwt });
+      assert.equal(response.status, 401);
+      assert.equal(response.headers.get("www-authenticate"), "Bearer");
+    }
+  assert.equal((await f.request("/published", { jwt: null, headers: { Authorization: "Basic invalid" } })).status, 401);
+  const other = await fixture(t);
+  jwksUnavailable = true;
+  try { assert.equal((await other.request("/published")).status, 503); }
+  finally { jwksUnavailable = false; }
+});
+
+test("publication ordinary save withdraws atomically and republishing keeps the stable link", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const response = await publish(f, draft, { isPublic: true });
+  assert.equal(response.status, 200);
+  const published = await response.json();
+  const badPut = await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: published.revision, content: published.content } });
+  assert.equal(badPut.status, 400);
+  assert.deepEqual(await badPut.json(), { error: { code: "DRAFT_REQUIRED" } });
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: published.revision,
+    content: { ...published.content, published: false, isPublic: false, question: "Umbenannt" } } })).json();
+  assert.equal(saved.id, published.id);
+  assert.equal(saved.content.published, false);
+  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
+  assert.deepEqual(await (await f.request("/published", { jwt: null })).json(), []);
+  const republished = await publish(f, saved, { isPublic: true });
+  assert.equal(republished.status, 200);
+  const latest = await republished.json();
+  const secondReader = await fetch(f.url + base + `/published/${draft.id}`);
+  assert.equal(secondReader.status, 200);
+  assert.equal((await secondReader.json()).content.question, "Umbenannt");
+  const withdrawn = await f.request(`/${draft.id}/publication`, { method: "POST", body: { expectedRevision: latest.revision, published: false } });
+  assert.equal(withdrawn.status, 200);
+  const final = await withdrawn.json();
+  assert.equal(final.content.published, false);
+  assert.equal(final.content.isPublic, false);
+  assert.notEqual(final.revision, latest.revision);
+  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
+});
+
+test("publication only serves referenced permitted media and blocks published reference deletion", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const upload = async () => (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const used = await upload(), unused = await upload();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { kind: "central", mediaId: used.id, contentType: used.contentType, caption: "Bild", altText: "Beschreibung" } } } })).json();
+  assert.equal((await publish(f, saved, { isPublic: true })).status, 200);
+  const bytes = await f.request(`/published/${draft.id}/media/${used.id}`, { jwt: null });
+  assert.equal(bytes.status, 200);
+  assert.equal(bytes.headers.get("content-type"), "image/png");
+  assert.equal(bytes.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(Buffer.from(await bytes.arrayBuffer()), png);
+  for (const id of [unused.id, randomUUID()])
+    assert.equal((await f.request(`/published/${draft.id}/media/${id}`, { jwt: null })).status, 404);
+  assert.equal((await f.request(`/${draft.id}/media/${used.id}`, { method: "DELETE" })).status, 409);
+  assert.equal((await f.request(`/${draft.id}/media/${unused.id}`, { method: "DELETE" })).status, 204);
+  const current = await (await f.request(`/${draft.id}`)).json();
+  const removed = { ...current.content, published: false, isPublic: false };
+  delete removed.media;
+  assert.equal((await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: current.revision, content: removed } })).status, 200);
+  assert.equal((await f.request(`/published/${draft.id}/media/${used.id}`, { jwt: null })).status, 404);
+  assert.equal((await f.request(`/${draft.id}/media/${used.id}`)).status, 200);
+  assert.equal((await f.request(`/${draft.id}/media/${used.id}`, { method: "DELETE" })).status, 204);
+});
+
+test("publication organization media and mutations keep the existing write boundary", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { kind: "central", mediaId: image.id, contentType: image.contentType, caption: "Bild", altText: "Beschreibung" } } } })).json();
+  assert.equal((await publish(f, saved)).status, 200);
+  for (const jwt of [null, await token("foreign", ["/beta"], [])]) {
+    assert.equal((await f.request(`/published/${draft.id}/media/${image.id}`, { jwt })).status, 404);
+    assert.equal((await f.request(`/${draft.id}/media`, { jwt, method: "POST", body: png, type: "image/png" })).status, jwt ? 404 : 401);
+    assert.equal((await f.request(`/${draft.id}/media/${image.id}`, { jwt, method: "DELETE" })).status, jwt ? 404 : 401);
+  }
+  assert.equal((await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: await token("member", ["/alpha"], []) })).status, 200);
+});
+
+test("publication rejects a media content type that differs from stored bytes", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { kind: "central", mediaId: image.id, contentType: "image/jpeg", caption: "Bild", altText: "Beschreibung" } } } })).json();
+  const response = await publish(f, saved);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: ["media.contentType"] } });
+});
+
+test("publication serializes media deletion against concurrent publication", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { kind: "central", mediaId: image.id, contentType: image.contentType, caption: "Bild", altText: "Beschreibung" } } } })).json();
+  const results = await Promise.all([publish(f, saved, { isPublic: true }), f.request(`/${draft.id}/media/${image.id}`, { method: "DELETE" })]);
+  assert.ok([[200, 409], [400, 204]].some((expected) => expected.every((status, i) => results[i].status === status)));
+  const read = await f.request(`/published/${draft.id}`, { jwt: null });
+  if (read.status === 200) assert.equal((await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).status, 200);
+  else assert.equal(read.status, 404);
+});
+
+test("publication reader routes enforce GET-only CORS and strict path boundaries", async (t) => {
+  const f = await fixture(t);
+  const response = await f.request("/published", { method: "OPTIONS", jwt: null, headers: { Origin: origin, "Access-Control-Request-Method": "GET" } });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-methods"), "GET");
+  assert.equal((await f.request("/published", { method: "OPTIONS", jwt: null, headers: { Origin: origin, "Access-Control-Request-Method": "POST" } })).status, 403);
+  assert.equal((await f.request("/published", { method: "POST", jwt: null })).status, 405);
+  const draft = await publicationDraft(f);
+  assert.equal((await f.request(`/${draft.id}/publication`, { method: "OPTIONS", jwt: null,
+    headers: { Origin: origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type" } })).status, 204);
+  for (const suffix of ["/published/", `/published/${draft.id}/media`, `/published/${draft.id}/publication`, `/published/${draft.id}/media/${randomUUID()}/extra`])
+    assert.equal((await f.request(suffix, { jwt: null })).status, 404);
+});
+
+test("publication persists published revisions and media through isolated restart and backup restore", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { kind: "central", mediaId: image.id, contentType: image.contentType, caption: "Bild", altText: "Beschreibung" } } } })).json();
+  const response = await publish(f, saved, { isPublic: true });
+  assert.equal(response.status, 200);
+  const published = await response.json();
+  await f.close();
+  const { backupOffline, restoreOffline } = require("../topic-views/backup.cjs");
+  const backup = path.join(scratch, randomUUID()), restored = path.join(scratch, randomUUID());
+  await backupOffline({ source: f.dataDir, destination: backup, offlineConfirmed: true });
+  await restoreOffline({ backup, destination: restored, offlineConfirmed: true });
+  for (const dataDir of [f.dataDir, restored]) {
+    const next = await fixture(t, { dataDir });
+    assert.deepEqual(await (await next.request(`/${draft.id}`)).json(), published);
+    assert.deepEqual(await (await next.request(`/published/${draft.id}`, { jwt: null })).json(),
+      { id: published.id, revision: published.revision, content: published.content });
+    assert.deepEqual(Buffer.from(await (await next.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).arrayBuffer()), png);
+    await next.close();
+  }
+});
+
+for (const source of [
+  { kind: "regional-reference", indicatorId: "indicator-1", field: "regionalSum", label: "Gesamtstadt" },
+  { kind: "regional-reference", indicatorId: "indicator-1", field: "regionalAverage", label: "Gesamtstadt" },
+  { kind: "area", indicatorId: "indicator-1", spatialLevelId: "level-1", areaId: "area-1", label: "Gewähltes Gebiet" },
+]) {
+  test("publication source contract retains valid " + source.kind + " " + (source.field || "area"), async (t) => {
+    const f = await fixture(t), draft = await publicationDraft(f, { timeSeriesSource: source });
+    assert.deepEqual(draft.content.timeSeriesSource, source);
+    assert.equal((await publish(f, draft, { isPublic: true })).status, 200);
+    assert.deepEqual((await (await f.request(`/published/${draft.id}`, { jwt: null })).json()).content.timeSeriesSource, source);
+  });
+}
+for (const [name, source] of [
+  ["unknown kind", { kind: "guessed", indicatorId: "indicator-1", label: "Stadt" }],
+  ["foreign indicator", { kind: "regional-reference", indicatorId: "other", field: "regionalSum", label: "Stadt" }],
+  ["missing label", { kind: "regional-reference", indicatorId: "indicator-1", field: "regionalSum" }],
+  ["unassignable values", { kind: "regional-reference", indicatorId: "indicator-1", field: "spatiallyUnassignable", label: "Stadt" }],
+  ["missing area", { kind: "area", indicatorId: "indicator-1", spatialLevelId: "level-1", label: "Gebiet" }],
+  ["unknown field", { kind: "regional-reference", indicatorId: "indicator-1", field: "regionalSum", label: "Stadt", guessed: true }],
+]) {
+  test("publication source contract rejects " + name, async (t) => {
+    const f = await fixture(t);
+    const response = await f.request("", { method: "POST", body: { content: { ...completeContent(), timeSeriesSource: source } } });
+    assert.equal(response.status, 400);
+  });
+}
+
+test("publication nested frontend media requires existing bytes", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f, { media: { kind: "image", caption: "Bild", altText: "Beschreibung",
+    media: { kind: "central", mediaId: randomUUID(), contentType: "image/png" } } });
+  const response = await publish(f, draft, { isPublic: true });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: ["media.media.mediaId"] } });
+  assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
+});
+
+test("publication nested frontend media rejects a mismatched stored content type", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: { caption: "Bild", altText: "Beschreibung",
+      media: { kind: "central", mediaId: image.id, contentType: "image/jpeg" } } } } })).json();
+  const response = await publish(f, saved);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: ["media.media.contentType"] } });
+});
+
+test("publication nested frontend media is readable and protected until explicit withdrawal", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const block = { kind: "image", caption: "Bild", altText: "Beschreibung",
+    media: { kind: "central", mediaId: image.id, contentType: image.contentType } };
+  const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: draft.revision,
+    content: { ...draft.content, media: block } } })).json();
+  const response = await publish(f, saved, { isPublic: true });
+  assert.equal(response.status, 200);
+  const published = await response.json();
+  assert.deepEqual((await (await f.request(`/published/${draft.id}`, { jwt: null })).json()).content.media, block);
+  assert.deepEqual(Buffer.from(await (await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).arrayBuffer()), png);
+  assert.equal((await f.request(`/${draft.id}/media/${image.id}`, { method: "DELETE" })).status, 409);
+  assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: { expectedRevision: published.revision, published: false } })).status, 200);
+  assert.equal((await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).status, 404);
+  assert.equal((await f.request(`/${draft.id}/media/${image.id}`, { method: "DELETE" })).status, 204);
+});
+
+for (const [name, reference, kind] of [
+  ["foreign kind", { kind: "external", mediaId: "11111111-1111-4111-8111-111111111111", contentType: "image/png" }, "image"],
+  ["malformed identifier", { kind: "central", mediaId: "../foreign", contentType: "image/png" }, "image"],
+  ["unknown type", { kind: "central", mediaId: "11111111-1111-4111-8111-111111111111", contentType: "text/html" }, "image"],
+  ["extra reference field", { kind: "central", mediaId: "11111111-1111-4111-8111-111111111111", contentType: "image/png", source: "/other" }, "image"],
+  ["video block", { kind: "central", mediaId: "11111111-1111-4111-8111-111111111111", contentType: "image/png" }, "video"],
+]) {
+  test("publication nested frontend media rejects " + name + " at draft input", async (t) => {
+    const f = await fixture(t);
+    const response = await f.request("", { method: "POST", body: { content: { ...completeContent(),
+      media: { kind, caption: "Bild", altText: "Beschreibung", media: reference } } } });
+    assert.equal(response.status, 400);
+  });
+}

@@ -60,10 +60,10 @@ async function createComposition(env) {
     try { await inspectPath(filename, false); } catch (e) { if (e.code !== "ENOENT") throw e; }
     store = new TrialStore(filename, { compactBeforeSuccess: true });
     const records = await store.list(); // A failed load prevents the listener from opening.
-    const core = createTopicViewCore({ ...options, store });
     const mediaRoot = path.join(options.dataDir, "media");
     await fs.mkdir(mediaRoot, { recursive: true, mode: 0o700 });
     const media = new MediaStore(mediaRoot, options);
+    const core = createTopicViewCore({ ...options, store, media });
     await media.validate(new Set(records.map((item) => item.id)), { cleanOrphans: true });
     const handle = createTopicViewHandler({ ...options, core, media, authenticate: createJwtAuthenticator(options) });
     let tail = Promise.resolve(), closed = false;

@@ -1,6 +1,6 @@
 "use strict";
 const { TextDecoder } = require("node:util");
-const { CoreError, fail, record, uuid } = require("./contract.cjs");
+const { CoreError, fail, record, uuid, centralMediaReference } = require("./contract.cjs");
 const { boundedBody, types } = require("./media.cjs");
 const base = "/api/topic-views";
 function singleHeader(req, name) {
@@ -34,11 +34,15 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
     try {
       if (/[?%#\\]/.test(raw) || raw.includes("//") || raw.split("/").some((p) => p === "." || p === "..")) fail("INVALID_TARGET");
       const parts = raw.slice(base.length).split("/").slice(1);
-      const [viewId, segment, mediaId] = parts;
+      const reader = parts[0] === "published";
+      const [viewId, segment, mediaId] = reader ? parts.slice(1) : parts;
       isMedia = segment === "media";
-      if ((parts.length && !uuid(viewId)) || (parts.length > 1 && !isMedia) || parts.length > 3 ||
-          (isMedia && parts.length === 3 && !uuid(mediaId))) fail("NOT_FOUND", 404);
-      const methods = isMedia
+      const publication = !reader && segment === "publication";
+      if (reader ? !(parts.length === 1 || (uuid(viewId) && (parts.length === 2 ||
+          (parts.length === 4 && isMedia && uuid(mediaId))))) :
+          ((parts.length && !uuid(viewId)) || (parts.length > 1 && !isMedia && !publication) || parts.length > 3 ||
+          (isMedia && parts.length === 3 && !uuid(mediaId)) || (publication && parts.length !== 2))) fail("NOT_FOUND", 404);
+      const methods = reader ? ["GET", "OPTIONS"] : publication ? ["POST", "OPTIONS"] : isMedia
         ? (mediaId ? ["GET", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"])
         : (viewId ? ["GET", "PUT", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"]);
       const origin = singleHeader(req, "origin");
@@ -61,11 +65,14 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
         send(res, 204);
         return true;
       }
-      const match = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/i.exec(singleHeader(req, "authorization") || "");
-      if (!match) fail("UNAUTHORIZED", 401);
-      let principal;
-      try { principal = await authenticate(match[1]); } catch { fail("AUTH_UNAVAILABLE", 503); }
-      if (!principal) fail("UNAUTHORIZED", 401);
+      const authorization = singleHeader(req, "authorization");
+      let principal = null;
+      if (!reader || authorization !== undefined) {
+        const match = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/i.exec(authorization || "");
+        if (!match) fail("UNAUTHORIZED", 401);
+        try { principal = await authenticate(match[1]); } catch { fail("AUTH_UNAVAILABLE", 503); }
+        if (!principal) fail("UNAUTHORIZED", 401);
+      }
       if (!methods.includes(req.method)) {
         res.setHeader("Allow", methods.join(", "));
         fail("METHOD_NOT_ALLOWED", 405);
@@ -76,7 +83,12 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
       if ((req.method === "GET" || (isMedia && req.method === "DELETE")) &&
           (req.headers["transfer-encoding"] || Number(req.headers["content-length"] || 0))) fail("UNEXPECTED_BODY");
       if (isMedia) {
-        await core.get(principal, viewId); // Read/write ACL is identical and checked before body parsing.
+        // Public reads never authorize access to the protected media collection or mutations.
+        const item = reader ? await core.getPublished(principal, viewId) :
+          await core.get(principal, viewId, req.method === "GET" ? "viewer" : "editor");
+        const reference = centralMediaReference(item.content);
+        const referenced = reference?.mediaId === mediaId;
+        if (reader && !referenced) fail("NOT_FOUND", 404);
         if (req.method === "POST") {
           const type = singleHeader(req, "content-type");
           if (!types.includes(type)) fail("UNSUPPORTED_MEDIA_TYPE", 415);
@@ -93,8 +105,16 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
           res.setHeader("Content-Disposition", "inline");
           res.statusCode = 200;
           res.end(bytes);
-        } else { await media.remove(viewId, mediaId); send(res, 204); }
-      } else if (req.method === "GET") send(res, 200, viewId ? await core.get(principal, viewId) : await core.list(principal));
+        } else {
+          if (item.content.published && referenced) fail("MEDIA_IN_USE", 409);
+          await media.remove(viewId, mediaId); send(res, 204);
+        }
+      } else if (publication) {
+        const body = await readJson(req, ["expectedRevision", "published", "isPublic"]);
+        send(res, 200, await core.publication(principal, viewId, body));
+      } else if (req.method === "GET") send(res, 200, reader
+        ? (viewId ? await core.getPublished(principal, viewId) : await core.listPublished(principal))
+        : (viewId ? await core.get(principal, viewId) : await core.list(principal)));
       else {
         const allowed = req.method === "POST" ? ["content", "ownerOrganization"] : req.method === "PUT" ? ["content", "expectedRevision"] : ["expectedRevision"];
         const body = await readJson(req, allowed);
@@ -115,7 +135,8 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
       const status = missing ? 404 : known ? error.status : 503;
       const code = missing ? "NOT_FOUND" : known ? error.code : "STORE_UNAVAILABLE";
       if (status === 401) res.setHeader("WWW-Authenticate", "Bearer");
-      send(res, status, isMedia ? { code, message: status === 503 ? "Service unavailable" : "Request rejected" } : { error: { code } });
+      send(res, status, isMedia ? { code, message: status === 503 ? "Service unavailable" : "Request rejected" }
+        : { error: { code, ...(known && code === "PUBLICATION_INVALID" ? { fields: error.fields } : {}) } });
     }
     // Rejected uploads must never fall through to Express' global multipart parser.
     if (!req.complete) req.resume();

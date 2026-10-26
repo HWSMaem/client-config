@@ -47,7 +47,7 @@ async function validateViews(bytes, parent) {
     if (records.length !== ids.size) fail("INVALID_BACKUP");
     const policy = createPolicy({ globalAdminRole: "kommonitor-creator" });
     for (const item of records) {
-      contentCopy(item.content, item.id);
+      contentCopy(item.content, item.id, false, true);
       policy.metadata(item.ownerId, item.permissions);
     }
     await store.close();

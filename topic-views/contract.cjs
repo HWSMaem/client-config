@@ -64,7 +64,7 @@ const requiredText = [
   "ownerMail",
   "lastReviewed",
 ];
-function contentCopy(value, id, creating = false) {
+function contentCopy(value, id, creating = false, allowPublished = false) {
   const content = jsonCopy(value);
   if (!record(content)) fail();
   // Editorial owner/contact text is content. Security metadata belongs to the envelope.
@@ -76,9 +76,11 @@ function contentCopy(value, id, creating = false) {
     fail();
   if (creating ? Object.hasOwn(content, "id") : content.id !== id)
     fail("INVALID_CONTENT_ID");
-  if (content.schemaVersion !== 1 || content.published !== false)
+  if (content.schemaVersion !== 1 || typeof content.published !== "boolean" ||
+      (!allowPublished && content.published !== false))
     fail("DRAFT_REQUIRED");
-  if (Object.hasOwn(content, "isPublic") && content.isPublic !== false)
+  if (Object.hasOwn(content, "isPublic") &&
+      (typeof content.isPublic !== "boolean" || (!content.published && content.isPublic)))
     fail("DRAFT_REQUIRED");
   const text = (object, key) => {
     if (typeof object[key] !== "string") fail();
@@ -112,6 +114,17 @@ function contentCopy(value, id, creating = false) {
     fail();
   const selectedIds = [content.leadIndicatorId, ...(ids || [])].filter(Boolean);
   if (new Set(selectedIds).size !== selectedIds.length) fail();
+  if (Object.hasOwn(content, "timeSeriesSource")) {
+    const source = content.timeSeriesSource;
+    if (!record(source)) fail();
+    const keys = source.kind === "regional-reference"
+      ? ["kind", "indicatorId", "field", "label"]
+      : source.kind === "area" ? ["kind", "indicatorId", "spatialLevelId", "areaId", "label"] : [];
+    if (!keys.length || Object.keys(source).sort().join(",") !== keys.sort().join(",") ||
+        keys.some((key) => typeof source[key] !== "string" || !source[key].trim()) ||
+        source.indicatorId !== content.leadIndicatorId ||
+        (source.kind === "regional-reference" && !["regionalSum", "regionalAverage"].includes(source.field))) fail();
+  }
   // Layout is a forward-compatible UI extension, including historical widths.
   if (
     Object.hasOwn(content, "layout") &&
@@ -125,6 +138,13 @@ function contentCopy(value, id, creating = false) {
   if (Object.hasOwn(content, "media")) {
     const media = content.media;
     if (!record(media)) fail();
+    // The frontend stores the central reference inside its ordinary image block.
+    if (Object.hasOwn(media, "media")) {
+      const reference = media.media;
+      if (!record(reference) || Object.keys(reference).sort().join(",") !== "contentType,kind,mediaId" ||
+          (media.kind !== undefined && media.kind !== "image") || reference.kind !== "central" ||
+          !uuid(reference.mediaId) || !["image/png", "image/jpeg", "image/webp"].includes(reference.contentType)) fail();
+    }
     if (
       Object.hasOwn(media, "kind") &&
       !["image", "video", "external", "central"].includes(media.kind)
@@ -164,9 +184,46 @@ function contentCopy(value, id, creating = false) {
   return content;
 }
 
+// Match the existing editorial publication rules. Incomplete drafts remain valid.
+function publicationFields(content) {
+  const fields = ["question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]
+    .filter((key) => typeof content[key] !== "string" || !content[key].trim());
+  const placeholders = ["raumebene", "mittel", "einheit", "hoechster", "hoechsterWert", "niedrigster",
+    "niedrigsterWert", "spannweite", "deutlichDarueber", "gebiete", "jahr", "seit", "veraenderung", "richtung"];
+  if ((content.keyStatement.match(/\{[a-zA-ZäöüÄÖÜ]+\}/g) || []).some((p) => !placeholders.includes(p.slice(1, -1))))
+    fields.push("keyStatement");
+  const media = content.media;
+  if (media) {
+    for (const key of ["caption", "altText"])
+      if (typeof media[key] !== "string" || !media[key].trim()) fields.push("media." + key);
+    if (media.source && !mediaUrl(media.source)) fields.push("media.source");
+    if (media.kind === "video" && ((media.source && !media.captionsFile?.trim()) ||
+        (media.captionsFile && !mediaUrl(media.captionsFile)))) fields.push("media.captionsFile");
+  }
+  return [...new Set(fields)];
+}
+function mediaUrl(value) {
+  if (!value || /[\u0000-\u0020\u007f-\u009f<>"'`\\]/.test(value) ||
+      /%(?:0[0-9a-f]|1[0-9a-f]|20|7f|5c)/i.test(value) || value.startsWith("//")) return false;
+  const scheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  if (scheme ? !/^https?:\/\//i.test(value) : !/^(?:\.?\.?\/|[a-z0-9_-])/i.test(value)) return false;
+  try {
+    const url = new URL(value, "https://media.invalid/");
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
+  } catch { return false; }
+}
+function publicationInvalid(fields) {
+  const error = new CoreError("PUBLICATION_INVALID", 400);
+  error.fields = [...new Set(fields)];
+  throw error;
+}
+function centralMediaReference(content) {
+  return content.media?.media || (content.media?.kind === "central" ? content.media : null);
+}
+
 const uuid = (value) =>
   typeof value === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
-module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid };
+module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference };
