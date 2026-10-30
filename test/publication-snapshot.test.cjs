@@ -21,6 +21,44 @@ function fixture(initial, now) {
   const core = createTopicViewCore({ store, globalAdminRole: "kommonitor-creator", ...(now ? { now } : {}) });
   return { core, items, writes: () => writes };
 }
+
+// Keep this contract aligned with the editor's data-backed PLACEHOLDER_NAMES.
+const statementPlaceholders = ["raumebene", "jahr", "mittel", "einheit", "hoechster", "hoechsterWert",
+  "niedrigster", "niedrigsterWert", "deutlichDarueber", "spannweite", "seit", "veraenderung",
+  "veraenderungsEinheit", "richtung", "gebiete", "stufen", "ersteStufe", "ersteStufeAnzahl",
+  "letzteStufe", "letzteStufeAnzahl", "haeufigsteStufe", "haeufigsteStufeAnzahl"];
+for (const keyStatement of [
+  "Die Gebietsanzahl je gelieferter Stufe beträgt {stufen}.",
+  "Seit {seit} um {veraenderung} {veraenderungsEinheit} {richtung}.",
+  ...statementPlaceholders.map((name) => `Aussage {${name}}.`),
+]) test("editor statement publishes directly and from a saved draft: " + keyStatement, async () => {
+  const { core } = fixture();
+  const direct = await core.create(p, { content: { ...content(), keyStatement }, version: 2, published: true, isPublic: true });
+  assert.equal((await core.getPublished(null, direct.id)).content.keyStatement, keyStatement);
+  const draft = await core.create(p, { content: { ...content(), keyStatement }, version: 2 });
+  await core.publication(p, draft.id, { content: draft.content, version: 2, expectedRevision: draft.revision, published: true, isPublic: true });
+  assert.equal((await core.getPublished(null, draft.id)).content.keyStatement, keyStatement);
+});
+
+test("unknown placeholders still reject direct and repeat publication without changing draft or live snapshot", async () => {
+  const f = fixture();
+  const live = await f.core.create(p, { content: content(), version: 2, published: true, isPublic: true });
+  const before = await f.core.get(p, live.id);
+  const snapshot = await f.core.getPublished(null, live.id);
+  const writes = f.writes();
+  for (const mark of ["{unbekannt}", "{Stufen}", "{ersteStufeAnzahlen}", "{constructor}", "{toString}", "{__proto__}"]) {
+    const invalid = { ...content(), keyStatement: `Verteilung {stufen} ${mark}.` };
+    // Identifier-shaped tokens are rejected even when a known token precedes them.
+    await assert.rejects(f.core.create(p, { content: invalid, version: 2, published: true, isPublic: true }),
+      { code: "PUBLICATION_INVALID", status: 400, fields: ["keyStatement"] });
+    await assert.rejects(f.core.publication(p, live.id, { content: { ...invalid, id: live.id }, version: 2,
+      expectedRevision: live.revision, published: true, isPublic: true }),
+      { code: "PUBLICATION_INVALID", status: 400, fields: ["keyStatement"] });
+  }
+  assert.equal(f.writes(), writes);
+  assert.deepEqual(await f.core.get(p, live.id), before);
+  assert.deepEqual(await f.core.getPublished(null, live.id), snapshot);
+});
 test("draft save preserves live content, revision, visibility and durable desired visibility", async () => {
   const { core } = fixture();
   const live = await core.create(p, { content: content(), version: 2, published: true, isPublic: true });

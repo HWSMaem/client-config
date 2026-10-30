@@ -110,6 +110,69 @@ async function fixture(t, options = {}) {
   return { dataDir, env, url, request, create, close, composition, parserCalls: () => parserCalls };
 }
 
+test("near-limit publication is rejected before persistence and leaves the store readable after reopen", async (t) => {
+  const f = await fixture(t);
+  const liveDraft = await publicationDraft(f);
+  assert.equal((await publish(f, liveDraft, { isPublic: true })).status, 200);
+  const existing = await (await f.request(`/${liveDraft.id}`)).json();
+  const snapshot = await (await f.request(`/published/${liveDraft.id}`, { jwt: null })).json();
+  const max = 1048576;
+  // The request fits HTTP, but server identity/date and snapshot wrapper exceed
+  // the persisted publication field. A successful write here used to poison list/open.
+  const directBody = { content: { ...completeContent(), keyStatement: "" }, version: 2, published: true, isPublic: true };
+  directBody.content.keyStatement = "x".repeat(max - Buffer.byteLength(JSON.stringify(directBody)));
+  assert.equal(Buffer.byteLength(JSON.stringify(directBody)), max);
+  let response = await f.request("", { method: "POST", body: directBody });
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: { code: "ENVELOPE_TOO_LARGE" } });
+
+  // A draft may fit its field while the additional live snapshot wrapper does not.
+  const large = { ...completeContent(), keyStatement: "" };
+  large.keyStatement = "y".repeat(max - JSON.stringify({ ...large, id: randomUUID(), isPublic: false }).length - 20);
+  response = await f.request("", { method: "POST", body: { content: large, version: 2 } });
+  assert.equal(response.status, 201);
+  const draft = await response.json();
+  // Use the core boundary to avoid the distinct HTTP request-size limit for the
+  // echoed id and expectedRevision in a large publication/update request.
+  const principal = { subject: "alice", groups: ["alpha"], realmRoles: ["alpha.unit-resources-creator"] };
+  const before = await (await f.request()).json();
+  assert.equal(before.length, 2);
+  await f.close();
+  const { TrialStore } = require("../topic-views/persistence/store.cjs");
+  const store = new TrialStore(path.join(f.dataDir, "views.db"));
+  t.after(() => store.close());
+  const core = require("../topic-views/core.cjs").createTopicViewCore({ store, globalAdminRole: "kommonitor-creator" });
+  await assert.rejects(core.publication(principal, draft.id, { version: 2, content: draft.content,
+    expectedRevision: draft.revision, published: true, isPublic: true }), { code: "ENVELOPE_TOO_LARGE", status: 413 });
+  await assert.rejects(core.update(principal, existing.id,
+    { ...existing.content, keyStatement: "z".repeat(max) }, existing.revision, true),
+    { code: "ENVELOPE_TOO_LARGE", status: 413 });
+  assert.deepEqual(await core.get(principal, existing.id), existing);
+  assert.deepEqual(await core.getPublished(null, existing.id), snapshot);
+  assert.deepEqual(await core.get(principal, draft.id), draft);
+  assert.deepEqual(await core.list(principal), before);
+  const oversized = { ...existing, id: randomUUID(), revision: randomUUID() };
+  oversized.publication = { version: 2, desiredPublic: false, snapshot: null };
+  oversized.content = { ...existing.content, id: oversized.id, keyStatement: "z".repeat(max) };
+  await assert.rejects(store.insertIfAbsent(oversized), { code: "ENVELOPE_TOO_LARGE", status: 413 });
+  assert.deepEqual(await core.list(principal), before);
+  // The exact existing decode boundary stays usable, rather than reducing the
+  // contract to an arbitrary smaller request limit.
+  const boundary = { ...existing.content, keyStatement: "" };
+  boundary.keyStatement = "b".repeat(max - JSON.stringify({ version: 2, desiredPublic: true,
+    snapshot: { revision: randomUUID(), content: { ...boundary, published: true, isPublic: true } } }).length);
+  const accepted = await core.publication(principal, existing.id, { version: 2, content: boundary,
+    expectedRevision: existing.revision, published: true, isPublic: true });
+  assert.equal(JSON.stringify(accepted.publication).length, max);
+  assert.deepEqual(await core.get(principal, existing.id), accepted);
+  const after = await core.list(principal);
+  const acceptedSnapshot = await core.getPublished(null, existing.id);
+  await store.close();
+  const reopened = await fixture(t, { dataDir: f.dataDir });
+  assert.deepEqual(await (await reopened.request()).json(), after);
+  assert.deepEqual(await (await reopened.request(`/published/${existing.id}`, { jwt: null })).json(), acceptedSnapshot);
+});
+
 // Runs the actual entry source in an isolated test module. No dotenv or real helper is loaded.
 async function entryApp(t, env, compose) {
   const app = express();

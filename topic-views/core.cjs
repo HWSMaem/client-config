@@ -11,6 +11,7 @@ const {
   publicationInvalid,
   centralMediaReference,
   normalizeEnvelope,
+  envelopeSize,
 } = require("./contract.cjs");
 const { createPolicy } = require("./policy.cjs");
 
@@ -30,6 +31,9 @@ function createTopicViewCore({
     fail("INVALID_STORE");
   const policy = createPolicy({ globalAdminRole });
   async function storage(method, ...args) {
+    // Reject input size before entering the adapter error boundary or writing.
+    if (method === "insertIfAbsent") envelopeSize(args[0]);
+    if (method === "compareAndSwap" && args[2] !== null) envelopeSize(args[2]);
     try {
       return await store[method](...args);
     } catch {

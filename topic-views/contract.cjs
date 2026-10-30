@@ -14,6 +14,15 @@ const fail = (code = "INVALID_INPUT", status = 400) => {
 const record = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+// The persisted JSON fields have the same character limits on write and read.
+// Publication adds snapshot metadata beyond the bounded HTTP request body.
+const MAX_STORED_JSON_LENGTH = 1048576;
+function envelopeSize(value) {
+  for (const key of ["content", "publication"])
+    if (Object.hasOwn(value, key) && JSON.stringify(value[key]).length > MAX_STORED_JSON_LENGTH)
+      fail("ENVELOPE_TOO_LARGE", 413);
+}
+
 // Reject JavaScript-only values before JSON serialization can silently drop them.
 // Read descriptors so getters and toJSON hooks are never executed.
 function jsonCopy(value) {
@@ -194,8 +203,10 @@ function publicationFields(content) {
   if (content.ownerMail.trim() && !email.test(content.ownerMail.trim())) fields.push("ownerMail");
   if (content.lastReviewed.trim() && !calendarDay(content.lastReviewed)) fields.push("lastReviewed");
   const placeholders = ["raumebene", "mittel", "einheit", "hoechster", "hoechsterWert", "niedrigster",
-    "niedrigsterWert", "spannweite", "deutlichDarueber", "gebiete", "jahr", "seit", "veraenderung", "richtung"];
-  if ((content.keyStatement.match(/\{[a-zA-ZäöüÄÖÜ]+\}/g) || []).some((p) => !placeholders.includes(p.slice(1, -1))))
+    "niedrigsterWert", "spannweite", "deutlichDarueber", "gebiete", "jahr", "seit", "veraenderung", "richtung",
+    "veraenderungsEinheit", "stufen", "ersteStufe", "ersteStufeAnzahl", "letzteStufe", "letzteStufeAnzahl",
+    "haeufigsteStufe", "haeufigsteStufeAnzahl"];
+  if ((content.keyStatement.match(/\{[\wäöüÄÖÜ]+\}/g) || []).some((p) => !placeholders.includes(p.slice(1, -1))))
     fields.push("keyStatement");
   const media = content.media;
   if (media) {
@@ -268,4 +279,4 @@ const uuid = (value) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
-module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference, publicationCopy, normalizeEnvelope };
+module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference, publicationCopy, normalizeEnvelope, envelopeSize, MAX_STORED_JSON_LENGTH };

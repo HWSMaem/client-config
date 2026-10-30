@@ -172,6 +172,10 @@ Die serverseitige Pflichtprüfung entspricht der bestehenden Redaktion. `questio
 
 Optionales `timeSeriesSource` ist entweder `{kind:"regional-reference", indicatorId, field, label}` mit `field` gleich `regionalSum` oder `regionalAverage`, oder `{kind:"area", indicatorId, spatialLevelId, areaId, label}`. Alle Kennungen und die Beschriftung sind nichtleere Texte, `indicatorId` muss zu `leadIndicatorId` passen. Zusätzliche Quellfelder sind unzulässig. Ohne Quelle entsteht keine serverseitig erfundene Stadtzuordnung.
 
+Die Kernaussage erlaubt dieselben Platzhalternamen wie der Datenresolver im Editor. Dazu gehören `veraenderungsEinheit` sowie die kategorialen Namen `stufen`, `ersteStufe`, `ersteStufeAnzahl`, `letzteStufe`, `letzteStufeAnzahl`, `haeufigsteStufe` und `haeufigsteStufeAnzahl`. Der automatisch erzeugte Satz "Die Gebietsanzahl je gelieferter Stufe beträgt {stufen}." ist damit veröffentlichbar. Unbekannte Namen bleiben unzulässig; der Dienst erfindet keine Datenwerte für diese Vorlagen.
+
+JSON-Anforderungen bleiben auf 1048576 Bytes begrenzt. Zusätzlich werden vor jedem Insert oder Compare-and-Swap die tatsächlich zu speichernden JSON-Felder für Arbeitsstand und Publikation einzeln gegen die unveränderte Lesegrenze von 1048576 Zeichen geprüft, einschließlich serverseitiger Kennung, Prüfdatum und Snapshotmetadaten. Eine Überschreitung liefert `413 ENVELOPE_TOO_LARGE` vor dem Schreiben; bestehender Entwurf, Snapshot und Revision bleiben erhalten. Der Storeencoder prüft dieselbe Grenze auch bei direkter Adapternutzung. Das Speicherformat und die bestehende Backup-/Migrationskompatibilität ändern sich dadurch nicht.
+
 Nur die folgenden Leserendpunkte erlauben anonymes Lesen. Sie unterstützen ausschließlich GET und OPTIONS. Ein vorhandenes ungültiges oder abgelaufenes Token ergibt weiterhin 401, ein Authentifizierungsdienstausfall 503. Fehlende, unveröffentlichte und unberechtigte Einzelansichten sind einheitlich 404.
 
 - `GET /api/topic-views/published` liefert ein Array zulässiger veröffentlichter Ansichten.

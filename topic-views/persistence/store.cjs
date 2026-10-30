@@ -2,7 +2,7 @@
 // One instance and one process own a file. No filesystem lock.
 const Datastore = require("@seald-io/nedb");
 const path = require("node:path");
-const { jsonCopy, uuid, record, normalizeEnvelope } = require("../contract.cjs");
+const { jsonCopy, uuid, record, normalizeEnvelope, envelopeSize, MAX_STORED_JSON_LENGTH } = require("../contract.cjs");
 const owned = new Set();
 const fileKey = (filename) =>
   process.platform === "win32"
@@ -24,6 +24,7 @@ function encode(value) {
   )
     throw new Error("Invalid envelope");
   if (Object.hasOwn(item, "publication")) normalizeEnvelope(item);
+  envelopeSize(item);
   return {
     _id: token(item.id),
     revision: token(item.revision),
@@ -38,8 +39,8 @@ function decode(doc) {
   if (
     !record(doc) ||
     !["_id,contentJson,ownerId,permissions,revision", "_id,contentJson,ownerId,permissions,publicationJson,revision"].includes(Object.keys(doc).sort().join(",")) ||
-    typeof doc.contentJson !== "string" || doc.contentJson.length > 1048576 ||
-    (Object.hasOwn(doc, "publicationJson") && (typeof doc.publicationJson !== "string" || doc.publicationJson.length > 1048576))
+    typeof doc.contentJson !== "string" || doc.contentJson.length > MAX_STORED_JSON_LENGTH ||
+    (Object.hasOwn(doc, "publicationJson") && (typeof doc.publicationJson !== "string" || doc.publicationJson.length > MAX_STORED_JSON_LENGTH))
   )
     throw new Error("Invalid stored envelope");
   const item = {
