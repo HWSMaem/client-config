@@ -106,23 +106,23 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
           res.statusCode = 200;
           res.end(bytes);
         } else {
-          if (item.content.published && referenced) fail("MEDIA_IN_USE", 409);
-          await media.remove(viewId, mediaId); send(res, 204);
+          await core.removeMedia(principal, viewId, mediaId); send(res, 204);
         }
       } else if (publication) {
-        const body = await readJson(req, ["expectedRevision", "published", "isPublic"]);
+        const body = await readJson(req, ["expectedRevision", "published", "isPublic", "content", "version"]);
         send(res, 200, await core.publication(principal, viewId, body));
       } else if (req.method === "GET") send(res, 200, reader
         ? (viewId ? await core.getPublished(principal, viewId) : await core.listPublished(principal))
         : (viewId ? await core.get(principal, viewId) : await core.list(principal)));
       else {
-        const allowed = req.method === "POST" ? ["content", "ownerOrganization"] : req.method === "PUT" ? ["content", "expectedRevision"] : ["expectedRevision"];
+        const allowed = req.method === "POST" ? ["content", "ownerOrganization", "version", "published", "isPublic"] : req.method === "PUT" ? ["content", "expectedRevision", "version", "isPublic"] : ["expectedRevision"];
         const body = await readJson(req, allowed);
+        if (Object.hasOwn(body, "version") && body.version !== 2) fail();
         if (req.method === "POST") {
           const item = await core.create(principal, body);
           res.setHeader("Location", `${base}/${item.id}`);
           send(res, 201, item);
-        } else if (req.method === "PUT") send(res, 200, await core.update(principal, viewId, body.content, body.expectedRevision));
+        } else if (req.method === "PUT") send(res, 200, await core.update(principal, viewId, body.content, body.expectedRevision, body.isPublic));
         else {
           const result = await core.delete(principal, viewId, body.expectedRevision);
           await media.removeView(viewId);

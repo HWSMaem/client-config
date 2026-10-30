@@ -181,13 +181,18 @@ function contentCopy(value, id, creating = false, allowPublished = false) {
     }
   }
   content.id = id;
+  if (!allowPublished) content.isPublic = false;
   return content;
 }
 
 // Match the existing editorial publication rules. Incomplete drafts remain valid.
 function publicationFields(content) {
-  const fields = ["question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]
+  const fields = ["topicField", "question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]
     .filter((key) => typeof content[key] !== "string" || !content[key].trim());
+  // Same optional mail/calendar rules as the editor. Preserve original date text.
+  const email = /^(?=.{1,254}$)(?=.{1,64}@)[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  if (content.ownerMail.trim() && !email.test(content.ownerMail.trim())) fields.push("ownerMail");
+  if (content.lastReviewed.trim() && !calendarDay(content.lastReviewed)) fields.push("lastReviewed");
   const placeholders = ["raumebene", "mittel", "einheit", "hoechster", "hoechsterWert", "niedrigster",
     "niedrigsterWert", "spannweite", "deutlichDarueber", "gebiete", "jahr", "seit", "veraenderung", "richtung"];
   if ((content.keyStatement.match(/\{[a-zA-ZäöüÄÖÜ]+\}/g) || []).some((p) => !placeholders.includes(p.slice(1, -1))))
@@ -201,6 +206,14 @@ function publicationFields(content) {
         (media.captionsFile && !mediaUrl(media.captionsFile)))) fields.push("media.captionsFile");
   }
   return [...new Set(fields)];
+}
+function calendarDay(value) {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const german = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
+  if (!iso && !german) return false;
+  const [year, month, day] = iso ? iso.slice(1).map(Number) : [Number(german[3]), Number(german[2]), Number(german[1])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return year > 0 && month >= 1 && month <= 12 && day > 0 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
 function mediaUrl(value) {
   if (!value || /[\u0000-\u0020\u007f-\u009f<>"'`\\]/.test(value) ||
@@ -221,9 +234,38 @@ function centralMediaReference(content) {
   return content.media?.media || (content.media?.kind === "central" ? content.media : null);
 }
 
+// The draft and the released snapshot share identity/ACL, never mutable content.
+// Legacy envelopes are projected in memory; only an explicit write persists v2.
+function publicationCopy(value, id) {
+  const item = jsonCopy(value);
+  if (!record(item) || Object.keys(item).sort().join(",") !== "desiredPublic,snapshot,version" ||
+      item.version !== 2 || typeof item.desiredPublic !== "boolean") fail();
+  if (item.snapshot !== null) {
+    const snapshot = item.snapshot;
+    if (!record(snapshot) || Object.keys(snapshot).sort().join(",") !== "content,revision" ||
+        !uuid(snapshot.revision)) fail();
+    snapshot.content = contentCopy(snapshot.content, id, false, true);
+    if (snapshot.content.published !== true || typeof snapshot.content.isPublic !== "boolean") fail();
+  }
+  return item;
+}
+function normalizeEnvelope(value) {
+  const item = jsonCopy(value);
+  if (!record(item) || !uuid(item.id) || !uuid(item.revision) ||
+      !["content,id,ownerId,permissions,revision", "content,id,ownerId,permissions,publication,revision"].includes(Object.keys(item).sort().join(","))) fail();
+  const legacy = !Object.hasOwn(item, "publication");
+  item.content = contentCopy(item.content, item.id, false, legacy);
+  item.publication = legacy ? {
+    version: 2, desiredPublic: item.content.isPublic === true,
+    snapshot: item.content.published ? { revision: item.revision, content: { ...item.content, isPublic: item.content.isPublic === true } } : null,
+  } : publicationCopy(item.publication, item.id);
+  item.content = { ...item.content, published: false, isPublic: false };
+  return item;
+}
+
 const uuid = (value) =>
   typeof value === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
-module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference };
+module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference, publicationCopy, normalizeEnvelope };

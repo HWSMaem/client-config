@@ -70,8 +70,8 @@ function createPolicy({ globalAdminRole } = {}) {
     ownerOrganization,
     object,
     // Public publication grants only this reader permission, never an object ACL.
-    published: (p, item) => item.content.published === true &&
-      (item.content.isPublic === true || object(p, item, "viewer")),
+    published: (p, item) => !!item.publication.snapshot &&
+      (item.publication.snapshot.content.isPublic === true || object(p, item, "viewer")),
   };
 }
 module.exports = { createPolicy };

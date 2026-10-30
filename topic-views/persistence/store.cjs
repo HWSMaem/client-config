@@ -2,7 +2,7 @@
 // One instance and one process own a file. No filesystem lock.
 const Datastore = require("@seald-io/nedb");
 const path = require("node:path");
-const { jsonCopy, uuid, record } = require("../contract.cjs");
+const { jsonCopy, uuid, record, normalizeEnvelope } = require("../contract.cjs");
 const owned = new Set();
 const fileKey = (filename) =>
   process.platform === "win32"
@@ -16,29 +16,30 @@ function encode(value) {
   const item = jsonCopy(value);
   if (
     !record(item) ||
-    Object.keys(item).sort().join(",") !==
-      "content,id,ownerId,permissions,revision" ||
+    !["content,id,ownerId,permissions,revision", "content,id,ownerId,permissions,publication,revision"].includes(Object.keys(item).sort().join(",")) ||
     typeof item.ownerId !== "string" ||
     !Array.isArray(item.permissions) ||
     !record(item.content) ||
     item.content.id !== item.id
   )
     throw new Error("Invalid envelope");
+  if (Object.hasOwn(item, "publication")) normalizeEnvelope(item);
   return {
     _id: token(item.id),
     revision: token(item.revision),
     ownerId: item.ownerId,
     permissions: item.permissions,
     contentJson: JSON.stringify(item.content),
+    ...(Object.hasOwn(item, "publication") ? { publicationJson: JSON.stringify(item.publication) } : {}),
   };
 }
 function decode(doc) {
   if (doc === null) return null;
   if (
     !record(doc) ||
-    Object.keys(doc).sort().join(",") !==
-      "_id,contentJson,ownerId,permissions,revision" ||
-    typeof doc.contentJson !== "string"
+    !["_id,contentJson,ownerId,permissions,revision", "_id,contentJson,ownerId,permissions,publicationJson,revision"].includes(Object.keys(doc).sort().join(",")) ||
+    typeof doc.contentJson !== "string" || doc.contentJson.length > 1048576 ||
+    (Object.hasOwn(doc, "publicationJson") && (typeof doc.publicationJson !== "string" || doc.publicationJson.length > 1048576))
   )
     throw new Error("Invalid stored envelope");
   const item = {
@@ -47,6 +48,7 @@ function decode(doc) {
     ownerId: doc.ownerId,
     permissions: doc.permissions,
     content: JSON.parse(doc.contentJson),
+    ...(Object.hasOwn(doc, "publicationJson") ? { publication: JSON.parse(doc.publicationJson) } : {}),
   };
   encode(item);
   return jsonCopy(item);

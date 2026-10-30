@@ -10,6 +10,7 @@ const {
   publicationFields,
   publicationInvalid,
   centralMediaReference,
+  normalizeEnvelope,
 } = require("./contract.cjs");
 const { createPolicy } = require("./policy.cjs");
 
@@ -18,6 +19,7 @@ function createTopicViewCore({
   store,
   globalAdminRole,
   media,
+  now = () => new Date(),
 }) {
   if (
     !store ||
@@ -36,16 +38,8 @@ function createTopicViewCore({
   }
   function envelope(value) {
     try {
-      const item = jsonCopy(value);
-      if (
-        !record(item) ||
-        Object.keys(item).length !== 5 ||
-        !uuid(item.id) ||
-        !uuid(item.revision)
-      )
-        fail();
+      const item = normalizeEnvelope(value);
       item.permissions = policy.metadata(item.ownerId, item.permissions);
-      item.content = contentCopy(item.content, item.id, false, true);
       return item;
     } catch {
       fail("STORE_UNAVAILABLE", 503);
@@ -68,7 +62,38 @@ function createTopicViewCore({
     if (result !== true) fail("STORE_UNAVAILABLE", 503);
   };
   const readerPrincipal = (value) => value === null ? null : policy.principal(value);
-  const readerEnvelope = ({ id, revision, content }) => ({ id, revision, content });
+  const readerEnvelope = ({ id, publication }) => ({ id, ...jsonCopy(publication.snapshot) });
+  function reviewedContent(content) {
+    const instant = now();
+    if (!(instant instanceof Date) || !Number.isFinite(instant.getTime())) fail("STORE_UNAVAILABLE", 503);
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" })
+      .formatToParts(instant);
+    const part = (type) => parts.find((item) => item.type === type).value;
+    return { ...content, lastReviewed: `${part("year")}-${part("month")}-${part("day")}` };
+  }
+  const mediaMutations = new Map();
+  async function withMediaLock(id, operation) {
+    const previous = mediaMutations.get(id) || Promise.resolve();
+    const next = previous.catch(() => {}).then(operation);
+    mediaMutations.set(id, next);
+    try { return await next; }
+    finally { if (mediaMutations.get(id) === next) mediaMutations.delete(id); }
+  }
+  async function validatePublication(content, id) {
+    const fields = publicationFields(content);
+    if (fields.length) publicationInvalid(fields);
+    const reference = centralMediaReference(content);
+    if (reference) {
+      const field = content.media.media ? "media.media." : "media.";
+      let stored;
+      try { stored = await media.get(id, reference.mediaId); }
+      catch (error) {
+        if (error.code === "ENOENT" || (error instanceof CoreError && error.status === 404)) publicationInvalid([field + "mediaId"]);
+        fail("STORE_UNAVAILABLE", 503);
+      }
+      if (stored.metadata.contentType !== reference.contentType) publicationInvalid([field + "contentType"]);
+    }
+  }
   return Object.freeze({
     async create(principal, args) {
       const p = policy.principal(principal);
@@ -76,10 +101,14 @@ function createTopicViewCore({
       if (
         !record(input) ||
         Object.keys(input).some(
-          (key) => !["content", "ownerOrganization"].includes(key),
+          (key) => !["content", "ownerOrganization", "version", "published", "isPublic"].includes(key),
         )
       )
         fail();
+      if ((input.version !== undefined && input.version !== 2) ||
+          (input.published !== undefined && typeof input.published !== "boolean") ||
+          (input.isPublic !== undefined && typeof input.isPublic !== "boolean") ||
+          (input.published === true && input.version !== 2)) fail();
       const { content, ownerOrganization } = input;
       const ownerId = p.subject;
       const acl = policy.metadata(ownerId, [
@@ -92,7 +121,13 @@ function createTopicViewCore({
         ownerId,
         permissions: acl,
         content: contentCopy(content, id, true),
+        publication: { version: 2, desiredPublic: input.isPublic === true, snapshot: null },
       };
+      if (input.published === true) {
+        item.content = reviewedContent(item.content);
+        await validatePublication(item.content, id);
+        item.publication.snapshot = { revision: item.revision, content: { ...item.content, published: true, isPublic: input.isPublic === true } };
+      }
       saved(await storage("insertIfAbsent", jsonCopy(item)));
       return jsonCopy(item);
     },
@@ -117,44 +152,43 @@ function createTopicViewCore({
       return readerEnvelope(await find(readerPrincipal(principal), id, "viewer", true));
     },
     async publication(principal, id, args) {
+      return withMediaLock(id, async () => {
       const item = await find(policy.principal(principal), id, "editor");
       const input = jsonCopy(args);
-      if (!record(input) || Object.keys(input).some((key) => !["expectedRevision", "published", "isPublic"].includes(key)) ||
+      if (!record(input) || Object.keys(input).some((key) => !["expectedRevision", "published", "isPublic", "content", "version"].includes(key)) || input.version !== 2 ||
           typeof input.published !== "boolean" ||
-          (Object.hasOwn(input, "isPublic") && (typeof input.isPublic !== "boolean" || (!input.published && input.isPublic)))) fail();
+          (Object.hasOwn(input, "isPublic") && typeof input.isPublic !== "boolean") ||
+          (!input.published && Object.hasOwn(input, "content"))) fail();
       revision(input.expectedRevision);
       if (item.revision !== input.expectedRevision) fail("CONFLICT", 409);
-      if (input.published) {
-        const fields = publicationFields(item.content);
-        if (fields.length) publicationInvalid(fields);
-        const reference = centralMediaReference(item.content);
-        if (reference) {
-          const field = item.content.media.media ? "media.media." : "media.";
-          let stored;
-          try { stored = await media.get(id, reference.mediaId); }
-          catch (error) {
-            if (error.code === "ENOENT" || (error instanceof CoreError && error.status === 404))
-              publicationInvalid([field + "mediaId"]);
-            fail("STORE_UNAVAILABLE", 503);
-          }
-          if (stored.metadata.contentType !== reference.contentType) publicationInvalid([field + "contentType"]);
-        }
-      }
-      const replacement = { ...item, revision: randomUUID(), content: {
-        ...item.content, published: input.published, isPublic: input.published && input.isPublic === true,
-      } };
+      const content = input.published ? reviewedContent(contentCopy(input.content, id)) : item.content;
+      if (input.published) await validatePublication(content, id);
+      const nextRevision = randomUUID();
+      const replacement = { ...item, revision: nextRevision, content,
+        publication: { version: 2, desiredPublic: input.published ? input.isPublic === true : item.publication.desiredPublic,
+          snapshot: input.published ? { revision: nextRevision, content: { ...content, published: true, isPublic: input.isPublic === true } } : null } };
       saved(await storage("compareAndSwap", id, input.expectedRevision, jsonCopy(replacement)));
       return jsonCopy(replacement);
+      });
     },
-    async update(principal, id, content, expectedRevision) {
+    async removeMedia(principal, id, mediaId) {
+      return withMediaLock(id, async () => {
+        const item = await find(policy.principal(principal), id, "editor");
+        if (centralMediaReference(item.publication.snapshot?.content || {})?.mediaId === mediaId) fail("MEDIA_IN_USE", 409);
+        await media.remove(id, mediaId);
+      });
+    },
+    async update(principal, id, content, expectedRevision, desiredPublic) {
       const p = policy.principal(principal);
       const item = await find(p, id, "editor");
       revision(expectedRevision);
       if (item.revision !== expectedRevision) fail("CONFLICT", 409);
+      if (desiredPublic !== undefined && typeof desiredPublic !== "boolean") fail();
       const replacement = {
         ...item,
         revision: randomUUID(),
         content: contentCopy(content, id),
+        publication: { ...item.publication, desiredPublic: desiredPublic ?? item.publication.desiredPublic },
       };
       saved(
         await storage(

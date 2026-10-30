@@ -71,7 +71,7 @@ async function publicationDraft(f, extra = {}) {
 }
 async function publish(f, view, extra = {}, options = {}) {
   return f.request(`/${view.id}/publication`, { method: "POST",
-    body: { expectedRevision: view.revision, published: true, ...extra }, ...options });
+    body: { version: 2, content: view.content, expectedRevision: view.revision, published: true, ...extra }, ...options });
 }
 async function fixture(t, options = {}) {
   const dataDir = options.dataDir || path.join(scratch, randomUUID());
@@ -712,21 +712,31 @@ test("publication changes state only through a revision-bound explicit action", 
   const saved = await response.json();
   assert.equal(saved.id, draft.id);
   assert.notEqual(saved.revision, draft.revision);
-  assert.equal(saved.content.published, true);
+  assert.equal(saved.content.published, false);
+  assert.equal(saved.publication.snapshot.content.published, true);
   assert.equal(saved.content.isPublic, false);
   assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
   assert.deepEqual(await (await f.request(`/published/${draft.id}`)).json(),
-    { id: saved.id, revision: saved.revision, content: saved.content });
+    { id: saved.id, ...saved.publication.snapshot });
   assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), saved);
 });
 
-for (const field of ["question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]) {
+for (const field of ["topicField", "question", "teaser", "leadIndicator", "spatialLevel", "keyStatement", "owner"]) {
   test("publication rejects missing required " + field + " without changing the draft", async (t) => {
     const f = await fixture(t), draft = await publicationDraft(f,
       field === "leadIndicator" ? { leadIndicator: "", leadIndicatorId: "" } : { [field]: " " });
     const response = await publish(f, draft, { isPublic: true });
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { error: { code: "PUBLICATION_INVALID", fields: [field] } });
+    assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
+  });
+}
+for (const extra of [{ ownerMail: "ungueltig" }]) {
+  test("publication rejects invalid optional contact/calendar field " + JSON.stringify(extra), async (t) => {
+    const f = await fixture(t), draft = await publicationDraft(f, extra);
+    const response = await publish(f, draft);
+    assert.equal(response.status, 400);
+    assert.deepEqual((await response.json()).error.fields, Object.keys(extra));
     assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), draft);
   });
 }
@@ -777,7 +787,7 @@ test("publication reject stale and concurrent actions without replacing draft in
   const saved = await results.find((r) => r.status === 200).json();
   assert.deepEqual(await (await f.request(`/${draft.id}`)).json(), saved);
   assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: {
-    expectedRevision: updated.revision, published: false } })).status, 409);
+    version: 2, expectedRevision: updated.revision, published: false } })).status, 409);
   assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 200);
 });
 
@@ -826,27 +836,27 @@ test("publication reader authentication failures never become anonymous sessions
   finally { jwksUnavailable = false; }
 });
 
-test("publication ordinary save withdraws atomically and republishing keeps the stable link", async (t) => {
+test("publication ordinary save retains the released snapshot and republishing keeps the stable link", async (t) => {
   const f = await fixture(t), draft = await publicationDraft(f);
   const response = await publish(f, draft, { isPublic: true });
   assert.equal(response.status, 200);
   const published = await response.json();
-  const badPut = await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: published.revision, content: published.content } });
+  const badPut = await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: published.revision, content: published.publication.snapshot.content } });
   assert.equal(badPut.status, 400);
   assert.deepEqual(await badPut.json(), { error: { code: "DRAFT_REQUIRED" } });
   const saved = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: published.revision,
     content: { ...published.content, published: false, isPublic: false, question: "Umbenannt" } } })).json();
   assert.equal(saved.id, published.id);
   assert.equal(saved.content.published, false);
-  assert.equal((await f.request(`/published/${draft.id}`, { jwt: null })).status, 404);
-  assert.deepEqual(await (await f.request("/published", { jwt: null })).json(), []);
+  assert.deepEqual(await (await f.request(`/published/${draft.id}`, { jwt: null })).json(), { id: published.id, ...published.publication.snapshot });
+  assert.equal((await (await f.request("/published", { jwt: null })).json()).length, 1);
   const republished = await publish(f, saved, { isPublic: true });
   assert.equal(republished.status, 200);
   const latest = await republished.json();
   const secondReader = await fetch(f.url + base + `/published/${draft.id}`);
   assert.equal(secondReader.status, 200);
   assert.equal((await secondReader.json()).content.question, "Umbenannt");
-  const withdrawn = await f.request(`/${draft.id}/publication`, { method: "POST", body: { expectedRevision: latest.revision, published: false } });
+  const withdrawn = await f.request(`/${draft.id}/publication`, { method: "POST", body: { version: 2, expectedRevision: latest.revision, published: false } });
   assert.equal(withdrawn.status, 200);
   const final = await withdrawn.json();
   assert.equal(final.content.published, false);
@@ -874,9 +884,11 @@ test("publication only serves referenced permitted media and blocks published re
   const current = await (await f.request(`/${draft.id}`)).json();
   const removed = { ...current.content, published: false, isPublic: false };
   delete removed.media;
-  assert.equal((await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: current.revision, content: removed } })).status, 200);
-  assert.equal((await f.request(`/published/${draft.id}/media/${used.id}`, { jwt: null })).status, 404);
+  const savedDraft = await (await f.request(`/${draft.id}`, { method: "PUT", body: { expectedRevision: current.revision, content: removed } })).json();
+  assert.equal((await f.request(`/published/${draft.id}/media/${used.id}`, { jwt: null })).status, 200);
   assert.equal((await f.request(`/${draft.id}/media/${used.id}`)).status, 200);
+  assert.equal((await f.request(`/${draft.id}/media/${used.id}`, { method: "DELETE" })).status, 409);
+  assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: { version: 2, expectedRevision: savedDraft.revision, published: false } })).status, 200);
   assert.equal((await f.request(`/${draft.id}/media/${used.id}`, { method: "DELETE" })).status, 204);
 });
 
@@ -947,7 +959,7 @@ test("publication persists published revisions and media through isolated restar
     const next = await fixture(t, { dataDir });
     assert.deepEqual(await (await next.request(`/${draft.id}`)).json(), published);
     assert.deepEqual(await (await next.request(`/published/${draft.id}`, { jwt: null })).json(),
-      { id: published.id, revision: published.revision, content: published.content });
+      { id: published.id, ...published.publication.snapshot });
     assert.deepEqual(Buffer.from(await (await next.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).arrayBuffer()), png);
     await next.close();
   }
@@ -1013,9 +1025,51 @@ test("publication nested frontend media is readable and protected until explicit
   assert.deepEqual((await (await f.request(`/published/${draft.id}`, { jwt: null })).json()).content.media, block);
   assert.deepEqual(Buffer.from(await (await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).arrayBuffer()), png);
   assert.equal((await f.request(`/${draft.id}/media/${image.id}`, { method: "DELETE" })).status, 409);
-  assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: { expectedRevision: published.revision, published: false } })).status, 200);
+  assert.equal((await f.request(`/${draft.id}/publication`, { method: "POST", body: { version: 2, expectedRevision: published.revision, published: false } })).status, 200);
   assert.equal((await f.request(`/published/${draft.id}/media/${image.id}`, { jwt: null })).status, 404);
   assert.equal((await f.request(`/${draft.id}/media/${image.id}`, { method: "DELETE" })).status, 204);
+});
+
+test("publication v2 creates and releases current input atomically, saves desired visibility and preserves both versions through backup", async (t) => {
+  const f = await fixture(t);
+  const created = await f.request("", { method: "POST", body: { version: 2, content: completeContent(), published: true, isPublic: true } });
+  assert.equal(created.status, 201);
+  const live = await created.json();
+  assert.equal(live.content.published, false);
+  const image = await (await f.request(`/${live.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const release = await (await publish(f, live, { content: { ...live.content, media: { kind: "image", caption: "Bild", altText: "Alt", media: { kind: "central", mediaId: image.id, contentType: image.contentType } } }, isPublic: true })).json();
+  const reader = await (await f.request(`/published/${live.id}`, { jwt: null })).json();
+  const draft = await (await f.request(`/${live.id}`, { method: "PUT", body: { version: 2, expectedRevision: release.revision, content: { ...release.content, question: "Unfertig", media: undefined, teaser: "" }, isPublic: false } })).json();
+  assert.equal(draft.publication.desiredPublic, false);
+  assert.deepEqual(await (await f.request(`/published/${live.id}`, { jwt: null })).json(), reader);
+  await f.close();
+  const { backupOffline, restoreOffline } = require("../topic-views/backup.cjs");
+  const backup = path.join(scratch, randomUUID()), destination = path.join(scratch, randomUUID());
+  const manifest = await backupOffline({ source: f.dataDir, destination: backup, offlineConfirmed: true });
+  assert.equal(manifest.version, 2);
+  await restoreOffline({ backup, destination, offlineConfirmed: true });
+  const restored = await fixture(t, { dataDir: destination });
+  assert.deepEqual(await (await restored.request(`/${live.id}`)).json(), draft);
+  assert.deepEqual(await (await restored.request(`/published/${live.id}`, { jwt: null })).json(), reader);
+  assert.deepEqual(Buffer.from(await (await restored.request(`/published/${live.id}/media/${image.id}`, { jwt: null })).arrayBuffer()), png);
+  assert.equal((await restored.request(`/${live.id}/media/${image.id}`, { method: "DELETE" })).status, 409);
+  assert.equal((await publish(restored, draft, { isPublic: false })).status, 400);
+});
+
+test("publication v2 stored codec rejects unknown publication format instead of dropping snapshot", async (t) => {
+  const f = await fixture(t);
+  const live = await (await f.request("", { method: "POST", body: { version: 2, content: completeContent(), published: true, isPublic: true } })).json();
+  await f.close();
+  const filename = path.join(f.dataDir, "views.db");
+  const doc = JSON.parse((await fs.readFile(filename, "utf8")).trim());
+  const publication = JSON.parse(doc.publicationJson);
+  publication.version = 3;
+  doc.publicationJson = JSON.stringify(publication);
+  await fs.writeFile(filename, JSON.stringify(doc) + "\n");
+  const { TrialStore } = require("../topic-views/persistence/store.cjs");
+  const store = new TrialStore(filename);
+  await assert.rejects(store.get(live.id));
+  await store.close().catch(() => {});
 });
 
 for (const [name, reference, kind] of [

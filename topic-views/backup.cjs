@@ -6,7 +6,7 @@ const { createHash } = require("node:crypto");
 const { TextDecoder } = require("node:util");
 const { TrialStore } = require("./persistence/store.cjs");
 const { MediaStore, inspectPath, writeNew } = require("./media.cjs");
-const { contentCopy, uuid } = require("./contract.cjs");
+const { normalizeEnvelope, uuid } = require("./contract.cjs");
 const { createPolicy } = require("./policy.cjs");
 const { isDirectoryActive } = require("./composition.cjs");
 class BackupError extends Error {
@@ -47,7 +47,7 @@ async function validateViews(bytes, parent) {
     if (records.length !== ids.size) fail("INVALID_BACKUP");
     const policy = createPolicy({ globalAdminRole: "kommonitor-creator" });
     for (const item of records) {
-      contentCopy(item.content, item.id, false, true);
+      normalizeEnvelope(item);
       policy.metadata(item.ownerId, item.permissions);
     }
     await store.close();
@@ -109,7 +109,7 @@ async function backupOffline({ source, destination, offlineConfirmed } = {}) {
     if (isDirectoryActive(source)) fail("ACTIVE_STORE");
     await newDestination(destination, source);
     const files = await inventory(source, path.dirname(destination));
-    const manifest = { format: "kommonitor-topic-views-with-media", version: 1, createdAt: new Date().toISOString(), files };
+    const manifest = { format: "kommonitor-topic-views-with-media", version: 2, createdAt: new Date().toISOString(), files };
     await copyFiles(source, destination, files);
     await writeNew(path.join(destination, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
     return manifest;
@@ -125,7 +125,7 @@ async function restoreOffline({ backup, destination, offlineConfirmed } = {}) {
     await inspectPath(filename, false);
     if ((await fs.stat(filename)).size > 16777216) fail("INVALID_BACKUP");
     const manifest = JSON.parse(await fs.readFile(filename, "utf8"));
-    if (!manifest || manifest.format !== "kommonitor-topic-views-with-media" || manifest.version !== 1 || !Array.isArray(manifest.files))
+    if (!manifest || manifest.format !== "kommonitor-topic-views-with-media" || ![1, 2].includes(manifest.version) || !Array.isArray(manifest.files))
       fail("INVALID_BACKUP");
     const files = await inventory(backup, path.dirname(destination));
     if (JSON.stringify(files) !== JSON.stringify(manifest.files)) fail("INVALID_BACKUP");
