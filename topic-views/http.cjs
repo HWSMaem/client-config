@@ -23,7 +23,7 @@ async function readJson(req, allowed) {
   if (!record(body) || Object.keys(body).some((key) => !allowed.includes(key))) fail("INVALID_INPUT");
   return body;
 }
-function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
+function createTopicViewHandler({ core, media, authenticate, allowedOrigins, run = (operation) => operation() }) {
   return async (req, res) => {
     const raw = req.url;
     if (!raw.startsWith(base) || (raw.length > base.length && !["/", "?", "#", "%", "\\"].includes(raw[base.length]))) return false;
@@ -82,6 +82,22 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
       if (req.headers["content-encoding"] && req.headers["content-encoding"] !== "identity") fail("UNSUPPORTED_MEDIA_TYPE", 415);
       if ((req.method === "GET" || (isMedia && req.method === "DELETE")) &&
           (req.headers["transfer-encoding"] || Number(req.headers["content-length"] || 0))) fail("UNEXPECTED_BODY");
+      let body, bytes, type;
+      if (isMedia && req.method === "POST") {
+        // Reject unauthorized uploads before reading bytes. The queued operation
+        // repeats this check because the view can be deleted during reception.
+        await core.get(principal, viewId, "editor");
+        type = singleHeader(req, "content-type");
+        if (!types.includes(type)) fail("UNSUPPORTED_MEDIA_TYPE", 415);
+        bytes = await boundedBody(req, media.maxBytes);
+      } else if (publication) {
+        body = await readJson(req, ["expectedRevision", "published", "isPublic", "content", "version"]);
+      } else if (!reader && !isMedia && req.method !== "GET") {
+        const allowed = req.method === "POST" ? ["content", "ownerOrganization", "version", "published", "isPublic"] : req.method === "PUT" ? ["content", "expectedRevision", "version", "isPublic"] : ["expectedRevision"];
+        body = await readJson(req, allowed);
+        if (Object.hasOwn(body, "version") && body.version !== 2) fail();
+      }
+      await run(async () => {
       if (isMedia) {
         // Public reads never authorize access to the protected media collection or mutations.
         const item = reader ? await core.getPublished(principal, viewId) :
@@ -90,9 +106,7 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
         const referenced = reference?.mediaId === mediaId;
         if (reader && !referenced) fail("NOT_FOUND", 404);
         if (req.method === "POST") {
-          const type = singleHeader(req, "content-type");
-          if (!types.includes(type)) fail("UNSUPPORTED_MEDIA_TYPE", 415);
-          const metadata = await media.upload(viewId, type, await boundedBody(req, media.maxBytes));
+          const metadata = await media.upload(viewId, type, bytes);
           res.setHeader("Location", `${base}/${viewId}/media/${metadata.id}`);
           send(res, 201, metadata);
         } else if (req.method === "GET" && !mediaId) send(res, 200, { items: await media.list(viewId) });
@@ -109,15 +123,11 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
           await core.removeMedia(principal, viewId, mediaId); send(res, 204);
         }
       } else if (publication) {
-        const body = await readJson(req, ["expectedRevision", "published", "isPublic", "content", "version"]);
         send(res, 200, await core.publication(principal, viewId, body));
       } else if (req.method === "GET") send(res, 200, reader
         ? (viewId ? await core.getPublished(principal, viewId) : await core.listPublished(principal))
         : (viewId ? await core.get(principal, viewId) : await core.list(principal)));
       else {
-        const allowed = req.method === "POST" ? ["content", "ownerOrganization", "version", "published", "isPublic"] : req.method === "PUT" ? ["content", "expectedRevision", "version", "isPublic"] : ["expectedRevision"];
-        const body = await readJson(req, allowed);
-        if (Object.hasOwn(body, "version") && body.version !== 2) fail();
         if (req.method === "POST") {
           const item = await core.create(principal, body);
           res.setHeader("Location", `${base}/${item.id}`);
@@ -129,6 +139,7 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins }) {
           send(res, 200, result);
         }
       }
+      });
     } catch (error) {
       const missing = isMedia && error.code === "ENOENT";
       const known = error instanceof CoreError;

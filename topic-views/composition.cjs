@@ -7,6 +7,7 @@ const { createTopicViewCore } = require("./core.cjs");
 const { createPolicy } = require("./policy.cjs");
 const { createTopicViewHandler } = require("./http.cjs");
 const { MediaStore, inspectPath } = require("./media.cjs");
+const { fail } = require("./contract.cjs");
 const activeDirectories = new Set();
 const directoryKey = (p) => process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 const isDirectoryActive = (p) => activeDirectories.has(directoryKey(p));
@@ -65,18 +66,22 @@ async function createComposition(env) {
     const media = new MediaStore(mediaRoot, options);
     const core = createTopicViewCore({ ...options, store, media });
     await media.validate(new Set(records.map((item) => item.id)), { cleanOrphans: true });
-    const handle = createTopicViewHandler({ ...options, core, media, authenticate: createJwtAuthenticator(options) });
     let tail = Promise.resolve(), closed = false;
+    // Serialize storage/media work, including recovery and publication, only
+    // after authentication and bounded body reception have completed.
+    function run(operation) {
+      const job = tail.then(() => {
+        if (closed) fail("STORE_UNAVAILABLE", 503);
+        return operation();
+      });
+      tail = job.catch(() => {});
+      return job;
+    }
+    const handle = createTopicViewHandler({ ...options, core, media, run, authenticate: createJwtAuthenticator(options) });
     return {
       handler(req, res) {
         if (!req.url.startsWith("/api/topic-views")) return Promise.resolve(false);
-        // One queue prevents upload/delete races and enforces the per-view count atomically.
-        const job = tail.then(() => {
-          if (closed) { res.writeHead(503, { "Content-Type": "application/json" }); res.end('{"error":{"code":"STORE_UNAVAILABLE"}}'); return true; }
-          return handle(req, res);
-        });
-        tail = job.catch(() => {});
-        return job;
+        return handle(req, res);
       },
       async close() {
         closed = true;

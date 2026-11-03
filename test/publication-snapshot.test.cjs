@@ -59,6 +59,46 @@ test("unknown placeholders still reject direct and repeat publication without ch
   assert.deepEqual(await f.core.get(p, live.id), before);
   assert.deepEqual(await f.core.getPublished(null, live.id), snapshot);
 });
+
+for (const [lowerBound, upperBound] of [[10, 10], [20, 10]]) {
+  test(`unordered assessment bounds ${lowerBound}/${upperBound} reject creation and republishing without writes`, async () => {
+    const f = fixture();
+    const live = await f.core.create(p, { content: content(), version: 2, published: true, isPublic: true });
+    const before = await f.core.get(p, live.id);
+    const snapshot = await f.core.getPublished(null, live.id);
+    const writes = f.writes();
+    const invalid = { ...content(), thresholds: { lowerBound, upperBound, favourable: "high" } };
+    const error = { code: "PUBLICATION_INVALID", status: 400, fields: ["thresholds"] };
+    const results = await Promise.allSettled([
+      f.core.create(p, { content: invalid, version: 2, published: true, isPublic: true }),
+      f.core.publication(p, live.id, { content: { ...invalid, id: live.id }, version: 2,
+        expectedRevision: live.revision, published: true, isPublic: true }),
+    ]);
+    assert.deepEqual(results.map((result) => result.status), ["rejected", "rejected"]);
+    for (const result of results) assert.deepEqual({ code: result.reason.code, status: result.reason.status,
+      fields: result.reason.fields }, error);
+    assert.equal(f.writes(), writes);
+    assert.deepEqual(await f.core.get(p, live.id), before);
+    assert.deepEqual(await f.core.getPublished(null, live.id), snapshot);
+  });
+
+  test(`legacy draft with unordered assessment bounds ${lowerBound}/${upperBound} stays readable and saveable`, async () => {
+    const id = randomUUID();
+    const invalid = { ...content(), id, thresholds: { lowerBound, upperBound, favourable: "high" } };
+    const legacy = { id, revision: randomUUID(), ownerId: p.subject,
+      permissions: [{ orgId: "alpha", level: "creator" }], content: invalid };
+    const f = fixture(legacy);
+    const opened = await f.core.get(p, id);
+    assert.deepEqual(opened.content.thresholds, invalid.thresholds);
+    const saved = await f.core.update(p, id, { ...opened.content, question: "Draft saved" }, opened.revision);
+    assert.deepEqual((await f.core.get(p, id)).content, saved.content);
+    const draft = await f.core.create(p, { content: { ...content(), thresholds: invalid.thresholds }, version: 2 });
+    assert.deepEqual(draft.content.thresholds, invalid.thresholds);
+    const repaired = await f.core.publication(p, id, { version: 2, expectedRevision: saved.revision,
+      published: true, isPublic: true, content: { ...saved.content, thresholds: { ...invalid.thresholds, lowerBound: -10, upperBound: 0 } } });
+    assert.deepEqual((await f.core.getPublished(null, id)).content.thresholds, repaired.content.thresholds);
+  });
+}
 test("draft save preserves live content, revision, visibility and durable desired visibility", async () => {
   const { core } = fixture();
   const live = await core.create(p, { content: content(), version: 2, published: true, isPublic: true });

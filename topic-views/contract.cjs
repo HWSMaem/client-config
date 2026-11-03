@@ -202,6 +202,8 @@ function publicationFields(content) {
   const email = /^(?=.{1,254}$)(?=.{1,64}@)[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
   if (content.ownerMail.trim() && !email.test(content.ownerMail.trim())) fields.push("ownerMail");
   if (content.lastReviewed.trim() && !calendarDay(content.lastReviewed)) fields.push("lastReviewed");
+  if (content.thresholds && content.thresholds.lowerBound >= content.thresholds.upperBound)
+    fields.push("thresholds");
   const placeholders = ["raumebene", "mittel", "einheit", "hoechster", "hoechsterWert", "niedrigster",
     "niedrigsterWert", "spannweite", "deutlichDarueber", "gebiete", "jahr", "seit", "veraenderung", "richtung",
     "veraenderungsEinheit", "stufen", "ersteStufe", "ersteStufeAnzahl", "letzteStufe", "letzteStufeAnzahl",

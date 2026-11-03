@@ -464,6 +464,116 @@ test("media per-view limit is atomic", async (t) => {
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 201, 409]);
   assert.equal((await results.find((r) => r.status === 409).json()).code, "MEDIA_LIMIT");
 });
+
+// Call the real composition with a controlled stream so a pending upload is
+// observed at the body reader, without depending on socket scheduling or sleeps.
+function stalledUpload(composition, viewId, jwt) {
+  const { PassThrough } = require("node:stream");
+  const req = new PassThrough();
+  req.url = `${base}/${viewId}/media`;
+  req.method = "POST";
+  req.headers = { authorization: "Bearer " + jwt, "content-type": "image/png" };
+  req.rawHeaders = Object.entries(req.headers).flat();
+  let ready;
+  const reading = new Promise((resolve) => { ready = resolve; });
+  req.on("newListener", (event) => { if (event === "data") ready(); });
+  const res = { setHeader() {}, end(body) { this.body = body; } };
+  const completed = composition.handler(req, res);
+  return { req, res, reading, completed };
+}
+
+async function within(promise, message) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(message)), 1000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+test("stalled media body leaves all read routes and other ready mutations available", async (t) => {
+  const f = await fixture(t), draft = await publicationDraft(f);
+  const image = await (await f.request(`/${draft.id}/media`, { method: "POST", body: png, type: "image/png" })).json();
+  const live = await (await publish(f, draft, { isPublic: true, content: { ...draft.content,
+    media: { kind: "central", mediaId: image.id, contentType: image.contentType, caption: "Bild", altText: "Alt" } } })).json();
+  const stalled = stalledUpload(f.composition, draft.id, await token());
+  try {
+    await within(stalled.reading, "upload did not reach body reader");
+    await within(Promise.all(["", `/${draft.id}`, `/${draft.id}/media`, `/${draft.id}/media/${image.id}`,
+      "/published", `/published/${draft.id}`, `/published/${draft.id}/media/${image.id}`]
+      .map(async (suffix) => {
+        const response = await f.request(suffix);
+        assert.equal(response.status, 200, suffix);
+        await response.arrayBuffer();
+      })), "stalled upload blocked reads");
+    const updated = await within(f.request(`/${draft.id}`, { method: "PUT", body: {
+      expectedRevision: live.revision, content: { ...live.content, question: "Ready edit" } } }), "stalled upload blocked ready mutation");
+    assert.equal(updated.status, 200);
+    stalled.req.end(png);
+    await stalled.completed;
+    assert.equal(stalled.res.statusCode, 201);
+    assert.equal((await (await f.request(`/${draft.id}/media`)).json()).items.length, 2);
+  } finally {
+    if (!stalled.req.writableEnded) stalled.req.end(png);
+    await stalled.completed;
+  }
+});
+
+test("upload rechecks view existence after receiving the body and never recreates deleted media", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  const stalled = stalledUpload(f.composition, view.id, await token());
+  try {
+    await within(stalled.reading, "upload did not reach body reader");
+    const removed = await within(f.request(`/${view.id}`, { method: "DELETE", body: {
+      expectedRevision: view.revision } }), "stalled upload blocked view deletion");
+    assert.equal(removed.status, 200);
+    stalled.req.end(png);
+    await stalled.completed;
+    assert.equal(stalled.res.statusCode, 404);
+    await assert.rejects(fs.stat(path.join(f.dataDir, "media", view.id)), { code: "ENOENT" });
+  } finally {
+    if (!stalled.req.writableEnded) stalled.req.end(png);
+    await stalled.completed;
+  }
+});
+
+test("aborted bodies and rejected authentication settle without entering storage operations", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  const aborted = stalledUpload(f.composition, view.id, await token());
+  await within(aborted.reading, "upload did not reach body reader");
+  aborted.req.emit("aborted");
+  assert.equal(await within(aborted.completed, "aborted upload did not settle"), true);
+  aborted.req.end();
+  assert.equal(aborted.res.statusCode, 400);
+  assert.equal(JSON.parse(aborted.res.body).code, "INVALID_BODY");
+  const denied = stalledUpload(f.composition, view.id, await token("foreign", ["/beta"], []));
+  assert.equal(await within(denied.completed, "foreign upload did not settle"), true);
+  denied.req.end(png);
+  assert.equal(denied.res.statusCode, 404);
+  assert.equal((await f.request("", { jwt: "invalid" })).status, 401);
+  const invalidJson = await f.request(`/${view.id}`, { method: "PUT", body: "{", type: "application/json" });
+  assert.equal(invalidJson.status, 400);
+  assert.equal((await invalidJson.json()).error.code, "INVALID_JSON");
+  assert.deepEqual(await (await f.request(`/${view.id}`)).json(), view);
+  assert.deepEqual((await (await f.request(`/${view.id}/media`)).json()).items, []);
+});
+
+test("upload completed after composition close cannot write to the closed store", async (t) => {
+  const f = await fixture(t), view = await f.create();
+  const stalled = stalledUpload(f.composition, view.id, await token());
+  try {
+    await within(stalled.reading, "upload did not reach body reader");
+    await within(f.composition.close(), "composition close waited for unreceived upload bytes");
+    stalled.req.end(png);
+    assert.equal(await stalled.completed, true);
+    assert.equal(stalled.res.statusCode, 503);
+    assert.equal(JSON.parse(stalled.res.body).code, "STORE_UNAVAILABLE");
+    await assert.rejects(fs.stat(path.join(f.dataDir, "media", view.id)), { code: "ENOENT" });
+  } finally {
+    if (!stalled.req.writableEnded) stalled.req.end(png);
+    await stalled.completed;
+  }
+});
 test("deleting a view removes its media directory", async (t) => {
   const f = await fixture(t), view = await f.create();
   await f.request(`/${view.id}/media`, { method: "POST", type: "image/png", body: png });
