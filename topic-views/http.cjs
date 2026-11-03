@@ -23,7 +23,7 @@ async function readJson(req, allowed) {
   if (!record(body) || Object.keys(body).some((key) => !allowed.includes(key))) fail("INVALID_INPUT");
   return body;
 }
-function createTopicViewHandler({ core, media, authenticate, allowedOrigins, run = (operation) => operation() }) {
+function createTopicViewHandler({ core, media, organizationDesigns, authenticate, allowedOrigins, run = (operation) => operation() }) {
   return async (req, res) => {
     const raw = req.url;
     if (!raw.startsWith(base) || (raw.length > base.length && !["/", "?", "#", "%", "\\"].includes(raw[base.length]))) return false;
@@ -37,12 +37,14 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins, run
       const reader = parts[0] === "published";
       const [viewId, segment, mediaId] = reader ? parts.slice(1) : parts;
       isMedia = segment === "media";
+      const design = segment === "design";
       const publication = !reader && segment === "publication";
       if (reader ? !(parts.length === 1 || (uuid(viewId) && (parts.length === 2 ||
-          (parts.length === 4 && isMedia && uuid(mediaId))))) :
-          ((parts.length && !uuid(viewId)) || (parts.length > 1 && !isMedia && !publication) || parts.length > 3 ||
+          (parts.length === 3 && design) || (parts.length === 4 && isMedia && uuid(mediaId))))) :
+          ((parts.length && !uuid(viewId)) || (parts.length > 1 && !isMedia && !publication && !design) || parts.length > 3 ||
+          (design && parts.length !== 2) ||
           (isMedia && parts.length === 3 && !uuid(mediaId)) || (publication && parts.length !== 2))) fail("NOT_FOUND", 404);
-      const methods = reader ? ["GET", "OPTIONS"] : publication ? ["POST", "OPTIONS"] : isMedia
+      const methods = reader || design ? ["GET", "OPTIONS"] : publication ? ["POST", "OPTIONS"] : isMedia
         ? (mediaId ? ["GET", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"])
         : (viewId ? ["GET", "PUT", "DELETE", "OPTIONS"] : ["GET", "POST", "OPTIONS"]);
       const origin = singleHeader(req, "origin");
@@ -98,7 +100,10 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins, run
         if (Object.hasOwn(body, "version") && body.version !== 2) fail();
       }
       await run(async () => {
-      if (isMedia) {
+      if (design) {
+        if (!organizationDesigns) fail("NOT_FOUND", 404);
+        send(res, 200, await organizationDesigns.forView(principal, viewId, reader));
+      } else if (isMedia) {
         // Public reads never authorize access to the protected media collection or mutations.
         const item = reader ? await core.getPublished(principal, viewId) :
           await core.get(principal, viewId, req.method === "GET" ? "viewer" : "editor");
@@ -154,4 +159,4 @@ function createTopicViewHandler({ core, media, authenticate, allowedOrigins, run
     return true;
   };
 }
-module.exports = { createTopicViewHandler };
+module.exports = { createTopicViewHandler, singleHeader, send, readJson };

@@ -9,6 +9,7 @@ const { MediaStore, inspectPath, writeNew } = require("./media.cjs");
 const { normalizeEnvelope, uuid } = require("./contract.cjs");
 const { createPolicy } = require("./policy.cjs");
 const { isDirectoryActive } = require("./composition.cjs");
+const { decodeDesignRecord } = require("../organization-designs/store.cjs");
 class BackupError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -67,6 +68,20 @@ async function inventory(root, parent) {
   const bytes = await fs.readFile(data);
   const ids = await validateViews(bytes, parent);
   const files = [{ file: "views.db", bytes: bytes.length, sha256: hash(bytes) }];
+  const designFile = path.join(root, "organization-designs.db");
+  try {
+    await inspectPath(designFile, false);
+    const designBytes = await fs.readFile(designFile);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(designBytes), seen = new Set();
+    if (text && !text.endsWith("\n")) fail("INVALID_BACKUP");
+    for (const line of text ? text.slice(0, -1).split("\n") : []) {
+      const doc = JSON.parse(line);
+      decodeDesignRecord(doc);
+      if (seen.has(doc._id)) fail("INVALID_BACKUP");
+      seen.add(doc._id);
+    }
+    files.push({ file: "organization-designs.db", bytes: designBytes.length, sha256: hash(designBytes) });
+  } catch (e) { if (e.code !== "ENOENT") throw e; }
   const mediaRoot = path.join(root, "media");
   // Backup/restore inspect source bytes only, including read-only mounts.
   // Pending operations require an intentional service restart before backup.

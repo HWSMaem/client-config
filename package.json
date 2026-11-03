@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "release": "release-it",
-    "test": "node --test test/topic-views.test.cjs test/publication-snapshot.test.cjs"
+    "test": "node --test test/topic-views.test.cjs test/publication-snapshot.test.cjs test/organization-designs.test.cjs"
   },
   "keywords": [
     "KomMonitor"

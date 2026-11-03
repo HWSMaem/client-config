@@ -861,7 +861,8 @@ test("entry SIGTERM confirms real store closure before offline backup", async (t
   assert.deepEqual(f.logs, ["Topic views shutdown complete"]);
   const { backupOffline } = require("../topic-views/backup.cjs");
   const manifest = await backupOffline({ source: dataDir, destination: path.join(scratch, randomUUID()), offlineConfirmed: true });
-  assert.equal(manifest.files.length, 3);
+  assert.equal(manifest.files.length, 4);
+  assert.ok(manifest.files.some((entry) => entry.file === "organization-designs.db"));
 });
 
 test("failed shutdown has a failing exit status and never confirms success", async () => {
