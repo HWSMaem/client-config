@@ -1,0 +1,23 @@
+openapi: 3.0.1
+info:
+  title: KomMonitor Client Config Storage Server API
+  version: 0.0.1
+servers:
+- url: http://localhost:8088/config
+# OAS Tools loads a controller for every documented operation. Only these
+# routes are dispatched by OAS Tools; the optional API has its own handlers.
+paths:
+  /client-app-config:
+    $ref: './oas-file.yaml#/paths/~1client-app-config'
+  /client-keycloak-config:
+    $ref: './oas-file.yaml#/paths/~1client-keycloak-config'
+  /client-controls-config:
+    $ref: './oas-file.yaml#/paths/~1client-controls-config'
+  /client-filter-config:
+    $ref: './oas-file.yaml#/paths/~1client-filter-config'
+  /client-start-page:
+    $ref: './oas-file.yaml#/paths/~1client-start-page'
+components:
+  securitySchemes:
+    BearerAuth:
+      $ref: './oas-file.yaml#/components/securitySchemes/BearerAuth'

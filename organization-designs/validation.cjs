@@ -1,9 +1,8 @@
 "use strict";
 const { inflateSync } = require("node:zlib");
-const { fail, record, jsonCopy } = require("../topic-views/contract.cjs");
+const { fail, record, jsonCopy, organization } = require("../topic-views/contract.cjs");
 const tokenNames = ["primary", "primaryText", "surface", "background", "text", "mutedText", "border", "strongBorder", "accent", "softSurface", "insightSurface"];
 const exact = (value, keys) => record(value) && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
-const organization = (value) => typeof value === "string" && value.length > 0 && value.length <= 1024 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
 function crc32(bytes) {
   let crc = 0xffffffff;
   for (const byte of bytes) {

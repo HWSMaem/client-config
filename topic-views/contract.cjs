@@ -14,6 +14,9 @@ const fail = (code = "INVALID_INPUT", status = 400) => {
 const record = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const organization = (value) => typeof value === "string" && value.length > 0 &&
+  value.length <= 1024 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+
 // The persisted JSON fields have the same character limits on write and read.
 // Publication adds snapshot metadata beyond the bounded HTTP request body.
 const MAX_STORED_JSON_LENGTH = 1048576;
@@ -281,4 +284,4 @@ const uuid = (value) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
     value,
   );
-module.exports = { CoreError, fail, record, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference, publicationCopy, normalizeEnvelope, envelopeSize, MAX_STORED_JSON_LENGTH };
+module.exports = { CoreError, fail, record, organization, jsonCopy, contentCopy, uuid, publicationFields, publicationInvalid, centralMediaReference, publicationCopy, normalizeEnvelope, envelopeSize, MAX_STORED_JSON_LENGTH };

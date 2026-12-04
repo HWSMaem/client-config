@@ -3,6 +3,12 @@ info:
   title: KomMonitor Client Config Storage Server API
   description: KomMonitor Client config file storage server API, which can store and
     serve various config files for Kommonitor client(s).
+    Topic views, media, publications and organization designs are available when
+    TOPIC_VIEWS_ENABLED is true. The optional API accepts no query parameters or
+    conditional requests. Unsupported methods receive 405 with an Allow header
+    and the error code METHOD_NOT_ALLOWED in the error format for the route.
+    For topic view and design routes this is {error:{code}}. Media routes use
+    {code,message} with the message "Request rejected" for 405.
   termsOfService: http://swagger.io/terms/
   contact:
     email: christian.danowski-buhren@hs-bochum.de
@@ -22,6 +28,12 @@ tags:
   description: Config for Web Client Keycloak configuration
 - name: web-client controls config
   description: Config for Web Client controls configuration
+- name: topic views
+  description: Authoring and published topic view snapshots
+- name: topic view media
+  description: Image uploads and reads
+- name: organization designs
+  description: Organization design management and resolution for topic views
 paths:
   /client-app-config:
     x-router-controller: WebClientAppConfig
@@ -226,3 +238,1262 @@ paths:
         500:
           description: Error
           content: {}
+  /api/topic-views:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic views]
+      summary: List topic views visible to the caller.
+      operationId: listTopicViews
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/TopicViewList' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [topic views]
+      summary: Create a topic view and optionally publish its initial snapshot.
+      operationId: createTopicView
+      description: >-
+        Creation requires a resource creator role or global administration.
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/CreateTopicView' }
+      responses:
+        201: { $ref: '#/components/responses/TopicViewCreated' }
+        400: { $ref: '#/components/responses/PublicationBadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [topic views]
+      summary: Check CORS preflight.
+      operationId: preflightListTopicViews
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET, POST] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/{id}:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic views]
+      summary: Read a topic view and its publication state.
+      operationId: getTopicView
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/TopicView' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [topic views]
+      summary: Save changes to the draft.
+      operationId: updateTopicView
+      description: >-
+        The released snapshot remains available at its previous revision.
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/UpdateTopicView' }
+      responses:
+        200: { $ref: '#/components/responses/TopicView' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [topic views]
+      summary: Delete a topic view, its snapshot and media.
+      operationId: deleteTopicView
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/TopicViewRevision' }
+      responses:
+        200: { $ref: '#/components/responses/TopicViewDeleted' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [topic views]
+      summary: Check CORS preflight.
+      operationId: preflightGetTopicView
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET, PUT, DELETE] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/{id}/publication:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    post:
+      tags: [topic views]
+      summary: Publish the supplied content as a snapshot or withdraw the current snapshot.
+      operationId: setTopicViewPublication
+      description: >-
+        Publishing replaces the editable content, sets its review date in Europe/Berlin and
+        releases the snapshot in the same revision. Withdrawal removes the snapshot and
+        retains the draft.
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/SetPublication' }
+      responses:
+        200: { $ref: '#/components/responses/TopicView' }
+        400: { $ref: '#/components/responses/PublicationBadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [topic views]
+      summary: Check CORS preflight.
+      operationId: preflightSetTopicViewPublication
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [POST] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/{id}/media:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic view media]
+      summary: List image metadata for the topic view.
+      operationId: listTopicViewMedia
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/MediaList' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        401: { $ref: '#/components/responses/MediaUnauthorized' }
+        403: { $ref: '#/components/responses/MediaForbidden' }
+        404: { $ref: '#/components/responses/MediaNotFound' }
+        415: { $ref: '#/components/responses/MediaUnsupportedMediaType' }
+        503: { $ref: '#/components/responses/MediaUnavailable' }
+    post:
+      tags: [topic view media]
+      summary: Upload raw image bytes to the topic view.
+      operationId: uploadTopicViewMedia
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/MediaUpload' }
+      responses:
+        201: { $ref: '#/components/responses/MediaCreated' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        401: { $ref: '#/components/responses/MediaUnauthorized' }
+        403: { $ref: '#/components/responses/MediaForbidden' }
+        404: { $ref: '#/components/responses/MediaNotFound' }
+        409: { $ref: '#/components/responses/MediaLimit' }
+        413: { $ref: '#/components/responses/MediaTooLarge' }
+        415: { $ref: '#/components/responses/MediaUnsupportedMediaType' }
+        503: { $ref: '#/components/responses/MediaUnavailable' }
+    options:
+      tags: [topic view media]
+      summary: Check CORS preflight.
+      operationId: preflightListTopicViewMedia
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET, POST] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        403: { $ref: '#/components/responses/MediaPreflightForbidden' }
+  /api/topic-views/{id}/media/{mediaId}:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/MediaId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic view media]
+      summary: Read the bytes of an image attached to the topic view.
+      operationId: getTopicViewMedia
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/MediaBytes' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        401: { $ref: '#/components/responses/MediaUnauthorized' }
+        403: { $ref: '#/components/responses/MediaForbidden' }
+        404: { $ref: '#/components/responses/MediaNotFound' }
+        415: { $ref: '#/components/responses/MediaUnsupportedMediaType' }
+        503: { $ref: '#/components/responses/MediaUnavailable' }
+    delete:
+      tags: [topic view media]
+      summary: Delete an attached image.
+      operationId: deleteTopicViewMedia
+      description: >-
+        An image referenced by the released snapshot is retained.
+      security:
+      - BearerAuth: []
+      responses:
+        204: { $ref: '#/components/responses/NoContent' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        401: { $ref: '#/components/responses/MediaUnauthorized' }
+        403: { $ref: '#/components/responses/MediaForbidden' }
+        404: { $ref: '#/components/responses/MediaNotFound' }
+        409: { $ref: '#/components/responses/MediaInUse' }
+        415: { $ref: '#/components/responses/MediaUnsupportedMediaType' }
+        503: { $ref: '#/components/responses/MediaUnavailable' }
+    options:
+      tags: [topic view media]
+      summary: Check CORS preflight.
+      operationId: preflightGetTopicViewMedia
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET, DELETE] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        403: { $ref: '#/components/responses/MediaPreflightForbidden' }
+  /api/topic-views/{id}/design:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [organization designs]
+      summary: Read the design of the topic view's owner organization.
+      operationId: getTopicViewDesign
+      description: >-
+        Access follows the topic view's permissions.
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/DesignState' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [organization designs]
+      summary: Check CORS preflight.
+      operationId: preflightGetTopicViewDesign
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/published:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic views]
+      summary: List released snapshots visible to the caller.
+      operationId: listPublishedTopicViews
+      description: >-
+        Anonymous access is available for public snapshots. If supplied, the
+        Bearer token must be valid; restricted snapshots require view access.
+      security:
+      - BearerAuth: []
+      - {}
+      responses:
+        200: { $ref: '#/components/responses/PublishedTopicViewList' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [topic views]
+      summary: Check CORS preflight.
+      operationId: preflightListPublishedTopicViews
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/published/{id}:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic views]
+      summary: Read a released topic view snapshot.
+      operationId: getPublishedTopicView
+      description: >-
+        Anonymous access is available for public snapshots. If supplied, the
+        Bearer token must be valid; restricted snapshots require view access.
+      security:
+      - BearerAuth: []
+      - {}
+      responses:
+        200: { $ref: '#/components/responses/PublishedTopicView' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [topic views]
+      summary: Check CORS preflight.
+      operationId: preflightGetPublishedTopicView
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/topic-views/published/{id}/media/{mediaId}:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/MediaId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [topic view media]
+      summary: Read image bytes referenced by the released snapshot.
+      operationId: getPublishedTopicViewMedia
+      description: >-
+        Anonymous access is available for public snapshots. If supplied, the
+        Bearer token must be valid; restricted snapshots require view access.
+      security:
+      - BearerAuth: []
+      - {}
+      responses:
+        200: { $ref: '#/components/responses/MediaBytes' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        401: { $ref: '#/components/responses/MediaUnauthorized' }
+        403: { $ref: '#/components/responses/MediaForbidden' }
+        404: { $ref: '#/components/responses/MediaNotFound' }
+        415: { $ref: '#/components/responses/MediaUnsupportedMediaType' }
+        503: { $ref: '#/components/responses/MediaUnavailable' }
+    options:
+      tags: [topic view media]
+      summary: Check CORS preflight.
+      operationId: preflightGetPublishedTopicViewMedia
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/MediaBadRequest' }
+        403: { $ref: '#/components/responses/MediaPreflightForbidden' }
+  /api/topic-views/published/{id}/design:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/ViewId'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [organization designs]
+      summary: Read the owner organization's current design for a released snapshot.
+      operationId: getPublishedTopicViewDesign
+      description: >-
+        Access follows the snapshot's permissions.
+        Anonymous access is available for public snapshots. If supplied, the
+        Bearer token must be valid; restricted snapshots require view access.
+      security:
+      - BearerAuth: []
+      - {}
+      responses:
+        200: { $ref: '#/components/responses/DesignState' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        404: { $ref: '#/components/responses/NotFound' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [organization designs]
+      summary: Check CORS preflight.
+      operationId: preflightGetPublishedTopicViewDesign
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/organization-designs:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [organization designs]
+      summary: List organizations for which the caller has a user administration role.
+      operationId: listDesignOrganizations
+      description: >-
+        The response also reports the caller's global administration flag.
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/DesignOrganizations' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [organization designs]
+      summary: Check CORS preflight.
+      operationId: preflightListDesignOrganizations
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+  /api/organization-designs/{organization}:
+    servers:
+    - url: /
+    parameters:
+    - $ref: '#/components/parameters/Organization'
+    - $ref: '#/components/parameters/Origin'
+    get:
+      tags: [organization designs]
+      summary: Read an organization's current design and revision.
+      operationId: getOrganizationDesign
+      description: >-
+        Requires membership, a resource or user administration role for this organization,
+        or global administration.
+      security:
+      - BearerAuth: []
+      responses:
+        200: { $ref: '#/components/responses/DesignState' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [organization designs]
+      summary: Replace an organization's design.
+      operationId: replaceOrganizationDesign
+      description: >-
+        Requires a user administration role for this organization or global administration.
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/ReplaceDesign' }
+      responses:
+        200: { $ref: '#/components/responses/DesignState' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [organization designs]
+      summary: Reset an organization's design.
+      operationId: resetOrganizationDesign
+      description: >-
+        Requires a user administration role for this organization or global administration.
+        Returns the new revision and a null design.
+      security:
+      - BearerAuth: []
+      requestBody: { $ref: '#/components/requestBodies/DesignRevision' }
+      responses:
+        200: { $ref: '#/components/responses/DesignState' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        401: { $ref: '#/components/responses/Unauthorized' }
+        403: { $ref: '#/components/responses/Forbidden' }
+        409: { $ref: '#/components/responses/RevisionConflict' }
+        413: { $ref: '#/components/responses/TooLarge' }
+        415: { $ref: '#/components/responses/UnsupportedMediaType' }
+        503: { $ref: '#/components/responses/Unavailable' }
+    options:
+      tags: [organization designs]
+      summary: Check CORS preflight.
+      operationId: preflightGetOrganizationDesign
+      security: []
+      parameters:
+      - name: Origin
+        in: header
+        required: true
+        schema: { type: string }
+      - name: Access-Control-Request-Method
+        in: header
+        required: true
+        schema: { type: string, enum: [GET, PUT, DELETE] }
+      - $ref: '#/components/parameters/PreflightHeaders'
+      responses:
+        204: { $ref: '#/components/responses/Preflight' }
+        400: { $ref: '#/components/responses/BadRequest' }
+        403: { $ref: '#/components/responses/PreflightForbidden' }
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ViewId:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/UuidV4' }
+    MediaId:
+      name: mediaId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/UuidV4' }
+    Organization:
+      name: organization
+      in: path
+      required: true
+      description: Exact organization name as a single segment encoded with encodeURIComponent.
+      schema: { $ref: '#/components/schemas/OrganizationName' }
+    Origin:
+      name: Origin
+      in: header
+      description: If provided, must match a configured CORS origin exactly.
+      schema: { type: string }
+    PreflightHeaders:
+      name: Access-Control-Request-Headers
+      in: header
+      description: Comma-separated Authorization and/or Content-Type without duplicates.
+      schema: { type: string }
+  requestBodies:
+    CreateTopicView:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [content]
+            additionalProperties: false
+            properties:
+              content:
+                allOf:
+                - $ref: '#/components/schemas/TopicViewContent'
+                - not: { required: [id] }
+                  properties:
+                    published: { enum: [false] }
+                    isPublic: { enum: [false] }
+              ownerOrganization:
+                description: Required for a global administrator or when multiple managed organizations are available.
+                allOf: [{ $ref: '#/components/schemas/OrganizationName' }]
+              version:
+                type: integer
+                enum: [2]
+                description: Required when published is true.
+              published: { type: boolean, default: false }
+              isPublic:
+                type: boolean
+                default: false
+                description: Desired visibility for the publication. Public reader access also requires a released snapshot.
+            anyOf:
+            - required: [version]
+            - not:
+                required: [published]
+                properties:
+                  published: { enum: [true] }
+    UpdateTopicView:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [content, expectedRevision]
+            additionalProperties: false
+            properties:
+              content: { $ref: '#/components/schemas/DraftContent' }
+              expectedRevision: { $ref: '#/components/schemas/UuidV4' }
+              version: { type: integer, enum: [2] }
+              isPublic:
+                type: boolean
+                description: Updates desired publication visibility when supplied.
+    TopicViewRevision:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TopicViewRevision' }
+    SetPublication:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [version, expectedRevision, published]
+            additionalProperties: false
+            properties:
+              version: { type: integer, enum: [2] }
+              expectedRevision: { $ref: '#/components/schemas/UuidV4' }
+              published: { type: boolean }
+              isPublic:
+                type: boolean
+                default: false
+                description: Released snapshot visibility when publishing. Withdrawal retains the previous desired visibility.
+              content:
+                description: Required for publication and disallowed for withdrawal.
+                allOf: [{ $ref: '#/components/schemas/DraftContent' }]
+            oneOf:
+            - required: [content]
+              properties:
+                published: { enum: [true] }
+            - not: { required: [content] }
+              properties:
+                published: { enum: [false] }
+    MediaUpload:
+      required: true
+      description: Raw PNG, JPEG or WebP bytes with a matching image signature. The size limit defaults to 5242880 bytes and the per-view limit to 50 uploads. Both are configurable.
+      content:
+        image/png:
+          schema: { type: string, format: binary }
+        image/jpeg:
+          schema: { type: string, format: binary }
+        image/webp:
+          schema: { type: string, format: binary }
+    ReplaceDesign:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [expectedRevision, design]
+            additionalProperties: false
+            properties:
+              expectedRevision: { $ref: '#/components/schemas/NullableRevision' }
+              design: { $ref: '#/components/schemas/OrganizationDesign' }
+    DesignRevision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [expectedRevision]
+            additionalProperties: false
+            properties:
+              expectedRevision: { $ref: '#/components/schemas/NullableRevision' }
+  responses:
+    TopicViewList:
+      description: Topic views visible to the caller.
+      content:
+        application/json:
+          schema: { type: array, items: { $ref: '#/components/schemas/TopicView' } }
+    TopicView:
+      description: Editable topic view and its publication state.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TopicView' }
+    TopicViewCreated:
+      description: Created topic view.
+      headers:
+        Location:
+          schema: { type: string }
+          description: Path of the created topic view.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TopicView' }
+    TopicViewDeleted:
+      description: Deleted topic view.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, deleted]
+            additionalProperties: false
+            properties:
+              id: { $ref: '#/components/schemas/UuidV4' }
+              deleted: { type: boolean, enum: [true] }
+    PublishedTopicViewList:
+      description: Released snapshots visible to the caller.
+      content:
+        application/json:
+          schema: { type: array, items: { $ref: '#/components/schemas/PublishedTopicView' } }
+    PublishedTopicView:
+      description: Released snapshot.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PublishedTopicView' }
+    MediaList:
+      description: Image metadata for the topic view.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items]
+            additionalProperties: false
+            properties:
+              items: { type: array, items: { $ref: '#/components/schemas/MediaMetadata' } }
+    MediaCreated:
+      description: Metadata for the uploaded image.
+      headers:
+        Location:
+          schema: { type: string }
+          description: Path of the attached image.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaMetadata' }
+    MediaBytes:
+      description: Raw image bytes.
+      content:
+        image/png:
+          schema: { type: string, format: binary }
+        image/jpeg:
+          schema: { type: string, format: binary }
+        image/webp:
+          schema: { type: string, format: binary }
+    NoContent:
+      description: Image deleted.
+    DesignOrganizations:
+      description: Organization design management scope.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [organizations, globalAdmin]
+            additionalProperties: false
+            properties:
+              organizations: { type: array, items: { $ref: '#/components/schemas/OrganizationName' } }
+              globalAdmin: { type: boolean }
+    DesignState:
+      description: Current design and revision. The design is null when unset or reset.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision, design]
+            additionalProperties: false
+            properties:
+              revision: { $ref: '#/components/schemas/NullableRevision' }
+              design:
+                oneOf:
+                - $ref: '#/components/schemas/OrganizationDesign'
+                - { type: object, nullable: true, enum: [null] }
+    Preflight:
+      description: CORS preflight accepted.
+      headers:
+        Access-Control-Allow-Origin:
+          schema: { type: string }
+        Access-Control-Allow-Methods:
+          schema: { type: string }
+        Access-Control-Allow-Headers:
+          schema: { type: string, enum: ['Authorization, Content-Type'] }
+    BadRequest:
+      description: Invalid target, body, request conditions, fields or revision.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    PublicationBadRequest:
+      description: >-
+        Invalid request, OWNER_ORGANIZATION_REQUIRED if creation needs an explicit owner,
+        or PUBLICATION_INVALID with the rejected editorial field paths.
+      content:
+        application/json:
+          schema:
+            oneOf:
+            - $ref: '#/components/schemas/ApiError'
+            - $ref: '#/components/schemas/PublicationError'
+    Unauthorized:
+      description: UNAUTHORIZED. A Bearer token is required or the supplied token is invalid.
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, enum: [Bearer] }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: The origin or the caller's permissions are insufficient.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    PreflightForbidden:
+      description: Origin, requested method or requested headers are forbidden for CORS.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: NOT_FOUND. The target is unavailable or not visible to the caller.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    RevisionConflict:
+      description: CONFLICT. The revision no longer matches or creation could not claim a unique ID.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    TooLarge:
+      description: BODY_TOO_LARGE for JSON requests above 1048576 bytes or ENVELOPE_TOO_LARGE if a stored content or publication JSON value would exceed 1048576 UTF-16 code units.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    UnsupportedMediaType:
+      description: UNSUPPORTED_MEDIA_TYPE. JSON writes require application/json with optional UTF-8 charset. If provided, Content-Encoding must be identity.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unavailable:
+      description: AUTH_UNAVAILABLE or STORE_UNAVAILABLE.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    MediaBadRequest:
+      description: Invalid target, body or request conditions.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaUnauthorized:
+      description: UNAUTHORIZED. A Bearer token is required or the supplied token is invalid.
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, enum: [Bearer] }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaForbidden:
+      description: The origin or caller is forbidden.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaPreflightForbidden:
+      description: Origin, requested method or requested headers are forbidden for CORS.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaNotFound:
+      description: The topic view or image is missing or not visible to the caller.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaLimit:
+      description: MEDIA_LIMIT. The view already contains the maximum number of images.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaInUse:
+      description: MEDIA_IN_USE. The released snapshot references the image.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaTooLarge:
+      description: BODY_TOO_LARGE. The upload exceeds the configured byte limit.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaUnsupportedMediaType:
+      description: Unsupported image Content-Type, mismatched image bytes or unsupported Content-Encoding.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+    MediaUnavailable:
+      description: AUTH_UNAVAILABLE or STORE_UNAVAILABLE.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MediaError' }
+  schemas:
+    UuidV4:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    NullableRevision:
+      description: Current revision, or null before the first design write or reset.
+      oneOf:
+      - $ref: '#/components/schemas/UuidV4'
+      - { type: string, nullable: true, enum: [null] }
+    OrganizationName:
+      type: string
+      minLength: 1
+      maxLength: 1024
+      pattern: '^(?![\s\S]*[\x00-\x1f\x7f])\S(?:[\s\S]*\S)?(?![\s\S])'
+      description: Exact organization name. The server counts UTF-16 code units.
+    TopicViewRevision:
+      type: object
+      required: [expectedRevision]
+      additionalProperties: false
+      properties:
+        expectedRevision: { $ref: '#/components/schemas/UuidV4' }
+    TopicView:
+      type: object
+      required: [id, revision, ownerId, permissions, content, publication]
+      additionalProperties: false
+      properties:
+        id: { $ref: '#/components/schemas/UuidV4' }
+        revision: { $ref: '#/components/schemas/UuidV4' }
+        ownerId:
+          type: string
+          description: Subject of the JWT used to create the view.
+        permissions:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: object
+            required: [orgId, level]
+            additionalProperties: false
+            properties:
+              orgId: { type: string, minLength: 1 }
+              level: { type: string, enum: [creator] }
+        content: { $ref: '#/components/schemas/DraftContent' }
+        publication:
+          type: object
+          required: [version, desiredPublic, snapshot]
+          additionalProperties: false
+          properties:
+            version: { type: integer, enum: [2] }
+            desiredPublic: { type: boolean }
+            snapshot:
+              type: object
+              nullable: true
+              required: [revision, content]
+              additionalProperties: false
+              properties:
+                revision: { $ref: '#/components/schemas/UuidV4' }
+                content: { $ref: '#/components/schemas/SnapshotContent' }
+    PublishedTopicView:
+      type: object
+      required: [id, revision, content]
+      additionalProperties: false
+      properties:
+        id: { $ref: '#/components/schemas/UuidV4' }
+        revision: { $ref: '#/components/schemas/UuidV4' }
+        content: { $ref: '#/components/schemas/SnapshotContent' }
+    DraftContent:
+      description: The content id must match the topic view id.
+      allOf:
+      - $ref: '#/components/schemas/TopicViewContent'
+      - required: [id]
+        properties:
+          published: { enum: [false] }
+          isPublic: { enum: [false] }
+    SnapshotContent:
+      allOf:
+      - $ref: '#/components/schemas/TopicViewContent'
+      - required: [id, isPublic]
+        properties:
+          published: { enum: [true] }
+    TopicViewContent:
+      type: object
+      additionalProperties: true
+      required: [schemaVersion, published, topicField, question, teaser, leadIndicator, keyStatement, interpretation, caveat, owner, ownerMail, lastReviewed]
+      not:
+        anyOf:
+        - required: [ownerId]
+        - required: [permissions]
+        - required: [revision]
+      description: >-
+        Editorial data. Publication requires nonblank topicField, question, teaser,
+        leadIndicator, spatialLevel, keyStatement and owner. The server also checks
+        the editorial mail, thresholds, placeholders, and media fields when publishing.
+        Indicator names and IDs must correspond, selected IDs must be unique, and
+        a time series source must use the lead indicator ID.
+      properties:
+        id: { $ref: '#/components/schemas/UuidV4' }
+        schemaVersion: { type: integer, enum: [1] }
+        published: { type: boolean }
+        isPublic: { type: boolean }
+        topicField: { type: string }
+        question: { type: string }
+        teaser: { type: string }
+        leadIndicator: { type: string }
+        keyStatement: { type: string }
+        interpretation: { type: string }
+        caveat: { type: string }
+        owner: { type: string }
+        ownerMail: { type: string }
+        lastReviewed: { type: string }
+        leadIndicatorId: { type: string }
+        spatialLevel: { type: string }
+        notice: { type: string }
+        companionIndicators: { type: array, items: { type: string } }
+        companionIndicatorIds: { type: array, items: { type: string } }
+        ageCohorts: { type: array, items: { type: string } }
+        lifeSituations: { type: array, items: { type: string } }
+        georesources: { type: array, items: { type: string } }
+        year: { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
+        timeSeriesSource:
+          oneOf:
+          - type: object
+            required: [kind, indicatorId, field, label]
+            additionalProperties: false
+            properties:
+              kind: { type: string, enum: [regional-reference] }
+              indicatorId: { type: string, minLength: 1 }
+              field: { type: string, enum: [regionalSum, regionalAverage] }
+              label: { type: string, minLength: 1 }
+          - type: object
+            required: [kind, indicatorId, spatialLevelId, areaId, label]
+            additionalProperties: false
+            properties:
+              kind: { type: string, enum: [area] }
+              indicatorId: { type: string, minLength: 1 }
+              spatialLevelId: { type: string, minLength: 1 }
+              areaId: { type: string, minLength: 1 }
+              label: { type: string, minLength: 1 }
+        layout:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string, minLength: 1 }
+        media: { $ref: '#/components/schemas/EditorialMedia' }
+        thresholds:
+          type: object
+          required: [lowerBound, upperBound, favourable]
+          properties:
+            lowerBound: { type: number }
+            upperBound: { type: number }
+            favourable: { type: string, enum: [low, high, none] }
+            wording:
+              type: object
+              required: [low, middle, high]
+              properties:
+                low: { type: string }
+                middle: { type: string }
+                high: { type: string }
+    EditorialMedia:
+      type: object
+      properties:
+        kind: { type: string, enum: [image, video, external, central] }
+        caption: { type: string }
+        altText: { type: string }
+        source: { type: string }
+        captionsFile: { type: string }
+      oneOf:
+      - required: [kind, mediaId, contentType]
+        not: { required: [media] }
+        properties:
+          kind: { enum: [central] }
+          mediaId: { $ref: '#/components/schemas/UuidV4' }
+          contentType: { $ref: '#/components/schemas/ImageContentType' }
+      - required: [caption, altText]
+        allOf:
+        - not:
+            required: [kind]
+            properties:
+              kind: { enum: [central] }
+        - anyOf:
+          - not: { required: [media] }
+          - required: [media]
+            properties:
+              kind: { enum: [image] }
+              media:
+                type: object
+                required: [kind, mediaId, contentType]
+                additionalProperties: false
+                properties:
+                  kind: { type: string, enum: [central] }
+                  mediaId: { $ref: '#/components/schemas/UuidV4' }
+                  contentType: { $ref: '#/components/schemas/ImageContentType' }
+    ImageContentType:
+      type: string
+      enum: [image/png, image/jpeg, image/webp]
+    MediaMetadata:
+      type: object
+      required: [id, viewId, contentType, size, createdAt]
+      additionalProperties: false
+      properties:
+        id: { $ref: '#/components/schemas/UuidV4' }
+        viewId: { $ref: '#/components/schemas/UuidV4' }
+        contentType: { $ref: '#/components/schemas/ImageContentType' }
+        size: { type: integer, minimum: 1, description: Image size in bytes. }
+        createdAt: { type: string, format: date-time }
+    OrganizationDesign:
+      type: object
+      required: [name, subtitle, font, tokens, logo]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '^(?![\s\S]*[<>\x00-\x1f])[\s\S]*\S'
+          description: Must contain non-whitespace text. The server trims it before storing.
+        subtitle:
+          type: string
+          maxLength: 160
+          pattern: '^[^<>\x00-\x1f]*$'
+          description: The server trims it before storing.
+        font: { type: string, enum: [system, humanist, serif] }
+        tokens:
+          type: object
+          required: [primary, primaryText, surface, background, text, mutedText, border, strongBorder, accent, softSurface, insightSurface]
+          description: Six-digit hex colors. The server checks contrast for the supported foreground and background combinations.
+          additionalProperties: false
+          properties:
+            primary: { $ref: '#/components/schemas/HexColor' }
+            primaryText: { $ref: '#/components/schemas/HexColor' }
+            surface: { $ref: '#/components/schemas/HexColor' }
+            background: { $ref: '#/components/schemas/HexColor' }
+            text: { $ref: '#/components/schemas/HexColor' }
+            mutedText: { $ref: '#/components/schemas/HexColor' }
+            border: { $ref: '#/components/schemas/HexColor' }
+            strongBorder: { $ref: '#/components/schemas/HexColor' }
+            accent: { $ref: '#/components/schemas/HexColor' }
+            softSurface: { $ref: '#/components/schemas/HexColor' }
+            insightSurface: { $ref: '#/components/schemas/HexColor' }
+        logo:
+          type: string
+          maxLength: 349550
+          description: Empty string or a canonical base64 PNG data URI. The image is limited to 262144 decoded bytes and 1024 by 1024 pixels. Supported PNGs use 8-bit RGB or RGBA without interlacing.
+    HexColor:
+      type: string
+      pattern: '^#[0-9a-fA-F]{6}$'
+    ApiError:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code]
+          additionalProperties: false
+          properties:
+            code: { type: string }
+    PublicationError:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, fields]
+          additionalProperties: false
+          properties:
+            code: { type: string, enum: [PUBLICATION_INVALID] }
+            fields: { type: array, items: { type: string } }
+    MediaError:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+        message: { type: string, enum: [Request rejected, Service unavailable] }

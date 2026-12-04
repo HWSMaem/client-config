@@ -7,6 +7,7 @@ const os = require("node:os");
 const http = require("node:http");
 const { deflateSync } = require("node:zlib");
 const { randomUUID, randomBytes } = require("node:crypto");
+const { load } = require("js-yaml");
 const { designCopy, crc32 } = require("../organization-designs/validation.cjs");
 const { OrganizationDesignStore } = require("../organization-designs/store.cjs");
 const { createOrganizationDesignCore } = require("../organization-designs/core.cjs");
@@ -57,6 +58,34 @@ function png({ width = 1, height = 1, depth = 8, color = 6, interlace = 0, pixel
 }
 const uri = (bytes) => "data:image/png;base64," + bytes.toString("base64");
 
+test("OpenAPI path samples expose the same methods as the optional API handlers", async (t) => {
+  const f = await fixture(t);
+  const spec = load(await fs.readFile(path.join(__dirname, "../api/oas-file.yaml"), "utf8"));
+  const paths = Object.keys(spec.paths).filter((target) => target.startsWith("/api/"));
+  const topic = "/api/topic-views";
+  const reader = topic + "/published";
+  const samples = [
+    topic, topic + "/{id}", topic + "/{id}/publication", topic + "/{id}/design",
+    topic + "/{id}/media", topic + "/{id}/media/{mediaId}",
+    reader, reader + "/{id}", reader + "/{id}/design", reader + "/{id}/media/{mediaId}",
+    base, base + "/{organization}",
+  ];
+  assert.deepEqual(paths.sort(), samples.sort());
+  for (const target of samples) {
+    const item = spec.paths[target];
+    assert.deepEqual(item.servers.map(({ url }) => url), ["/"], target);
+    const methods = Object.keys(item).filter((key) => /^(get|put|post|delete|options|head|patch|trace)$/.test(key));
+    const url = target.replace(/{id}|{mediaId}/g, () => randomUUID()).replace("{organization}", "alpha");
+    // Both handlers report the route's supported methods without touching storage.
+    const response = await f.request(url, { method: "PATCH" });
+    assert.equal(response.status, 405, target);
+    const allowed = response.headers.get("Allow").split(", ").sort();
+    assert.deepEqual(methods.map((method) => method.toUpperCase()).sort(), allowed, target);
+    assert.deepEqual(item.options.parameters.find((parameter) => parameter.name === "Access-Control-Request-Method").schema.enum.sort(),
+      allowed.filter((method) => method !== "OPTIONS"), target);
+  }
+});
+
 test("index exposes only explicit users administration roles and global admin flag", async (t) => {
   const f = await fixture(t);
   const response = await f.request(base, { p: principal(["beta.client-users-creator", "alpha.unit-users-creator", "alpha.client-users-creator", "other.unit-resources-creator", "suffix.unit-users-creator-extra"], ["member"]) });
@@ -65,6 +94,47 @@ test("index exposes only explicit users administration roles and global admin fl
   assert.deepEqual(await (await f.request(base, { p: admin })).json(), { organizations: [], globalAdmin: true });
   assert.equal((await f.request(base, { p: null })).status, 401);
 });
+
+test("organization name boundary on design routes is 1024 UTF-16 code units", async (t) => {
+  const f = await fixture(t);
+  const accepted = base + "/" + "a".repeat(1024);
+  const rejected = base + "/" + "a".repeat(1025);
+  const body = { expectedRevision: null, design: design() };
+  const saved = await f.request(accepted, { p: admin, method: "PUT", body });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await (await f.request(accepted, { p: admin })).json(), await saved.json());
+  for (const method of ["GET", "PUT"]) {
+    const response = await f.request(rejected, { p: admin, method, body: method === "PUT" ? body : undefined });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: { code: "INVALID_TARGET" } });
+  }
+});
+
+for (const length of [1024, 1025]) {
+  for (const explicit of [true, false]) {
+    test(`organization name boundary on topic views at ${length} with ${explicit ? "explicit" : "inferred"} owner`, async (t) => {
+      const f = await fixture(t);
+      const ownerOrganization = "a".repeat(length);
+      const content = { schemaVersion: 1, published: false, topicField: "Test", question: "Frage", teaser: "", leadIndicator: "", keyStatement: "", interpretation: "", caveat: "", owner: "Redaktion", ownerMail: "", lastReviewed: "" };
+      const target = "/api/topic-views";
+      const p = explicit ? admin : principal([ownerOrganization + ".unit-resources-creator"]);
+      const body = explicit ? { content, ownerOrganization } : { content };
+      const rejectedStatus = explicit ? 400 : 403;
+      const rejectedCode = explicit ? "INVALID_INPUT" : "FORBIDDEN";
+      const response = await f.request(target, { p, method: "POST", body });
+      assert.equal(response.status, length === 1024 ? 201 : rejectedStatus);
+      const view = await response.json();
+      if (length === 1024) {
+        assert.deepEqual(view.permissions, [{ orgId: ownerOrganization, level: "creator" }]);
+        const resolved = await f.request(`${target}/${view.id}/design`, { p });
+        assert.equal(resolved.status, 200);
+        assert.deepEqual(await resolved.json(), { revision: null, design: null });
+      } else {
+        assert.deepEqual(view, { error: { code: rejectedCode } });
+      }
+    });
+  }
+}
 
 test("exact organization membership and role grants never inherit from parents", async (t) => {
   const f = await fixture(t);

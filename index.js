@@ -17,9 +17,16 @@ var cors = require('cors');
 var express = require('express');
 var serverPort = process.env.PORT;
 
-var options = {
-  routing: {
-      controllers: path.join(__dirname, './controllers')
+const options = {
+  oasFile: path.join(__dirname, 'api/config-routing.yaml'),
+  middleware: {
+    swagger: {
+      ui: {
+        swaggerOptions: {
+          spec: jsyaml.load(fs.readFileSync(path.join(__dirname, 'api/oas-file.yaml'), 'utf8'))
+        }
+      }
+    }
   },
 };
 
@@ -59,7 +66,7 @@ if (JSON.parse(process.env.KEYCLOAK_ENABLED)) {
 }
 
 function start(service) {
-oasTools.initialize(app).then(() => {
+oasTools.initialize(app, options).then(() => {
   const server = http.createServer(app);
   if (service) require('./topic-views/shutdown.cjs').installShutdown({ server, service, process, logger: console });
   server.listen(serverPort, () => function () {

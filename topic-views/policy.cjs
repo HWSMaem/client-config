@@ -1,5 +1,5 @@
 "use strict";
-const { fail, record, jsonCopy } = require("./contract.cjs");
+const { fail, record, jsonCopy, organization } = require("./contract.cjs");
 const text = (v) => typeof v === "string" && v.length > 0 && v.trim() === v;
 // ownerId is the creator subject; permissions hold exactly one owner organization.
 // The envelope shape stays compatible with the original HTTP/fetch contract.
@@ -30,12 +30,12 @@ function createPolicy({ globalAdminRole } = {}) {
     });
   }
   function ownerOrganization(p, requested) {
-    if (requested !== undefined && !text(requested)) fail();
+    if (requested !== undefined && !organization(requested)) fail();
     if (admin(p)) {
       if (requested === undefined) fail("OWNER_ORGANIZATION_REQUIRED");
       return requested;
     }
-    const candidates = [...new Set(managedOrganizations(p))];
+    const candidates = [...new Set(managedOrganizations(p).filter(organization))];
     if (!candidates.length) fail("FORBIDDEN", 403);
     if (requested !== undefined) {
       if (!candidates.includes(requested)) fail("FORBIDDEN", 403);
