@@ -144,71 +144,75 @@ The technical lead of the whole [KomMonitor](http://kommonitor.de) spatial data 
 ### Branching
 The `master` branch contains latest stable releases. The `develop` branch is the main development branch that will be merged into the `master` branch from time to time. Any other branch focuses certain bug fixes or feature requests.
 
-### Zentrale Themenansichten und Medien
+### Central topic views and media
 
-Aktivieren mit `TOPIC_VIEWS_ENABLED=true`, sonst bleibt der Dienst unverändert.
-Die zusätzliche API liegt unter `/api/topic-views`, vor Uploadparser und Bestands-CORS.
-Die Laufzeit benötigt globales WebCrypto, lokal geprüft mit Node.js 24.16.0.
-Pflicht sind `TOPIC_VIEWS_DATA_DIR` (absolutes, dauerhaftes Datenverzeichnis),
-`TOPIC_VIEWS_JWT_ISSUER` (exakter Issuer) und `TOPIC_VIEWS_JWKS_URL` (separate JWKS-URL).
-Im Container muss das persistente Datenverzeichnis für den Dienstbenutzer `node` beschreibbar sein.
-Zusätzlich `TOPIC_VIEWS_JWT_AUDIENCE` oder `TOPIC_VIEWS_JWT_AZP` setzen.
-Sind beide gesetzt, müssen beide passen. Bearer-JWTs werden mit RS256 geprüft.
-`TOPIC_VIEWS_CORS_ORIGINS` enthält kommaseparierte exakte Origins ohne Pfad, standardmäßig keine.
-`KOMMONITOR_ADMIN_ROLENAME` ist bei aktiviertem Modul Pflicht und benennt die globale Admin-Realmrolle.
-Die bestehenden Realmrollen `<organisation>.unit-resources-creator` und `<organisation>.client-resources-creator` bestimmen die verwalteten Organisationen; `groups` liefert Mitgliedschaften über den letzten Pfadteil.
-Jede Ansicht gehört genau einer Organisation. Ressourcenverwalter wählen beim Anlegen aus ihren verwalteten Organisationen (`ownerOrganization`, bei genau einem Kandidaten automatisch).
-Globale Admins müssen `ownerOrganization` explizit angeben und dürfen jede nichtleere Organisation wählen, auch ohne Gruppenmitgliedschaft oder Ressourcenrolle.
-Die geschützten CRUD- und Medienendpunkte bleiben auf Mitglieder und Ressourcenverwalter dieser Organisation sowie globale Admins begrenzt. Diese bisherigen Schreibrechte bleiben unverändert.
-POST und PUT speichern den Arbeitsstand mit content.published=false und content.isPublic=false. PUT erhält die bestehende Publikation einschliesslich Snapshotrevision und Sichtbarkeit. Die gewünschte Sichtbarkeit steht getrennt in publication.desiredPublic und wird über isPublic neben content gespeichert. Kennung und ACL bleiben gemeinsam.
+Set `TOPIC_VIEWS_ENABLED=true` to enable the service extension. With it disabled, the service behaves as before.
+The additional API is mounted at `/api/topic-views`, before the upload parser and existing CORS handler.
+The runtime requires global WebCrypto and has been tested locally with Node.js 24.16.0.
+Set `TOPIC_VIEWS_DATA_DIR` to an absolute, persistent data directory, `TOPIC_VIEWS_JWT_ISSUER` to the exact issuer and `TOPIC_VIEWS_JWKS_URL` to the separate JWKS URL.
+In a container, the service user `node` must be able to write to the persistent data directory.
+Set `TOPIC_VIEWS_JWT_AUDIENCE` or `TOPIC_VIEWS_JWT_AZP`. If both are set, both must match. The service verifies bearer JWTs with RS256.
+`TOPIC_VIEWS_CORS_ORIGINS` lists comma-separated exact origins without paths and defaults to an empty list.
+When the module is enabled, `KOMMONITOR_ADMIN_ROLENAME` must name the global administrator realm role.
+The existing realm roles `<organisation>.unit-resources-creator` and `<organisation>.client-resources-creator` determine which organizations a user manages. Memberships come from the last path segment of each entry in `groups`.
+Each view belongs to exactly one organization. When creating a view, resource managers choose an `ownerOrganization` from the organizations they manage. A sole candidate is selected automatically.
+Global administrators must specify `ownerOrganization` explicitly and may choose any nonempty organization, even without membership or a resource role.
+The existing write permissions on protected CRUD and media endpoints cover members and resource managers of the owner organization and global administrators.
+POST and PUT save the draft with `content.published=false` and `content.isPublic=false`. PUT retains any existing publication, including its snapshot revision and visibility. Set `isPublic` alongside `content` to store the desired visibility separately in `publication.desiredPublic`. The draft and publication share an ID and ACL.
 
-Der geschützte Envelope enthält zusätzlich publication={version:2,desiredPublic:Boolean,snapshot:null|{revision,content}}. content ist immer der Arbeitsstand. Nur snapshot ist veröffentlicht. Leser- und Medienrouten verwenden ausschließlich den Snapshot. Das Löschen eines dort verwendeten Bildes bleibt auch nach Entfernen im neueren Arbeitsstand gesperrt.
+The protected response envelope also contains `publication={version:2,desiredPublic:Boolean,snapshot:null|{revision,content}}`. Its top-level `content` always holds the draft. Only the snapshot is published. Reader and published media routes use the snapshot exclusively. An image it references cannot be deleted, even after removal from a newer draft.
 
-POST /api/topic-views/:id/publication benötigt version=2,expectedRevision,published. Zum Veröffentlichen sind aktueller unveröffentlichter content und optional isPublic erforderlich. Der Dienst validiert diesen Inhalt und speichert Arbeitsstand, Snapshot, Sichtbarkeit und Revision in einem Compare-and-Swap. Rückziehen sendet published=false ohne content, entfernt nur den Snapshot und erhält Arbeitsstand und gewünschte Sichtbarkeit. Erfolg liefert 200 und den geschützten Envelope. Fremde Objekte liefern 404, veraltete Revisionen 409 CONFLICT. Unsichere Antworten erlauben keine blinde Wiederholung. Neue Ansichten können mit POST der Sammlung,version=2,published=true,isPublic,content in einem Insert geprüft und veröffentlicht werden.
+`POST /api/topic-views/:id/publication` requires `version=2`, `expectedRevision` and `published`. To publish, include the current unpublished `content` and optionally `isPublic`. The service validates the content and saves the draft, snapshot, visibility and revision in one compare-and-swap operation. To withdraw, send `published=false` without `content`. This removes only the snapshot and retains the draft and desired visibility. Success returns HTTP 200 and the protected envelope. Objects outside the caller's access return 404 and stale revisions return `409 CONFLICT`. Do not retry blindly after an uncertain response. To validate and publish a new view in one insert, POST to the collection with `version=2`, `published=true`, `isPublic` and `content`.
 
-Neue Frontend-Schreibanforderungen senden version=2. Alte Dienste lehnen diese erweiterten Anforderungen ab, kein Fallback. Alte fünfteilige Envelopes werden ausschließlich im Speicher normalisiert, ohne Bestandsänderung. Erst ein beauftragtes Speichern schreibt das neue Format mit publicationJson. Alte Dienste lehnen dieses Format ab. Ein Rückwechsel erfordert ein passendes altes Offlinebackup in einem getrennten Restoreziel. Neue Backups tragen Manifestversion2, Restore akzeptiert die bekannten Versionen1 und2 und prüft beide Inhalte. Unbekannte Speicher-/Publikationsversionen werden abgewiesen.
+New frontend write requests send `version=2`. Older services reject these extended requests and there is no fallback. The service normalizes legacy five-part envelopes in memory. Only an explicit save writes the new format with `publicationJson`. Older services reject this format. Rolling back requires a compatible older offline backup restored to a separate destination. New backups use manifest version 2. Restore accepts versions 1 and 2 and validates the contents of both. Unknown storage or publication versions are rejected.
 
-Die serverseitige Pflichtprüfung entspricht der bestehenden Redaktion. `question`, `teaser`, `leadIndicator`, `spatialLevel`, `keyStatement` und `owner` müssen nichtleer sein. Unbekannte Platzhalter der Kernaussage werden abgewiesen. Ein vorhandener Medienblock benötigt nichtleere `caption` und `altText`. Angegebene externe Medienadressen müssen sichere HTTP-, HTTPS- oder relative Adressen sein. Video mit `source` benötigt eine gültige `captionsFile`. Zentrale Medien müssen unter derselben Ansicht existieren und zum angegebenen `contentType` passen. Fehler liefern `400 PUBLICATION_INVALID` mit `error.fields` als Feldnamenliste, ohne den Entwurf zu ändern. Unvollständige Entwürfe bleiben speicherbar. Medienplatzhalter ohne Adresse belegen keine Rechte an realem Material.
+Server-side publication checks match the existing editor requirements. The fields `question`, `teaser`, `leadIndicator`, `spatialLevel`, `keyStatement` and `owner` must be nonempty. The service rejects unknown key statement placeholders. A media block requires nonempty `caption` and `altText`. External media addresses, if supplied, must be safe HTTP, HTTPS or relative URLs. A video with a `source` requires a valid `captionsFile`. Central media must exist under the same view and match the specified `contentType`. Failure returns `400 PUBLICATION_INVALID` with the field names in `error.fields` and leaves the draft intact. Incomplete drafts can still be saved. Media placeholders without an address do not establish rights to actual material.
 
-Optionales `timeSeriesSource` ist entweder `{kind:"regional-reference", indicatorId, field, label}` mit `field` gleich `regionalSum` oder `regionalAverage`, oder `{kind:"area", indicatorId, spatialLevelId, areaId, label}`. Alle Kennungen und die Beschriftung sind nichtleere Texte, `indicatorId` muss zu `leadIndicatorId` passen. Zusätzliche Quellfelder sind unzulässig. Ohne Quelle entsteht keine serverseitig erfundene Stadtzuordnung.
+The optional `timeSeriesSource` is either `{kind:"regional-reference", indicatorId, field, label}` with `field` set to `regionalSum` or `regionalAverage`, or `{kind:"area", indicatorId, spatialLevelId, areaId, label}`. All IDs and the label must be nonempty strings, and `indicatorId` must match `leadIndicatorId`. Extra source fields are rejected. If the source is omitted, the server does not infer a city.
 
-Die Kernaussage erlaubt dieselben Platzhalternamen wie der Datenresolver im Editor. Dazu gehören `veraenderungsEinheit` sowie die kategorialen Namen `stufen`, `ersteStufe`, `ersteStufeAnzahl`, `letzteStufe`, `letzteStufeAnzahl`, `haeufigsteStufe` und `haeufigsteStufeAnzahl`. Der automatisch erzeugte Satz "Die Gebietsanzahl je gelieferter Stufe beträgt {stufen}." ist damit veröffentlichbar. Unbekannte Namen bleiben unzulässig; der Dienst erfindet keine Datenwerte für diese Vorlagen.
+Key statements accept the same placeholders as the editor's data resolver, including `veraenderungsEinheit` and the categorical names `stufen`, `ersteStufe`, `ersteStufeAnzahl`, `letzteStufe`, `letzteStufeAnzahl`, `haeufigsteStufe` and `haeufigsteStufeAnzahl`. The generated sentence "Die Gebietsanzahl je gelieferter Stufe beträgt {stufen}." can therefore be published. Unknown names are rejected. The service does not invent data values for templates.
 
-JSON-Anforderungen bleiben auf 1048576 Bytes begrenzt. Zusätzlich werden vor jedem Insert oder Compare-and-Swap die tatsächlich zu speichernden JSON-Felder für Arbeitsstand und Publikation einzeln gegen die unveränderte Lesegrenze von 1048576 Zeichen geprüft, einschließlich serverseitiger Kennung, Prüfdatum und Snapshotmetadaten. Eine Überschreitung liefert `413 ENVELOPE_TOO_LARGE` vor dem Schreiben; bestehender Entwurf, Snapshot und Revision bleiben erhalten. Der Storeencoder prüft dieselbe Grenze auch bei direkter Adapternutzung. Das Speicherformat und die bestehende Backup-/Migrationskompatibilität ändern sich dadurch nicht.
+JSON requests are limited to 1048576 bytes. Before each insert or compare-and-swap, the service also checks the draft and publication JSON fields individually against the existing read limit of 1048576 characters, including the server-assigned ID, review date and snapshot metadata. An oversized field returns `413 ENVELOPE_TOO_LARGE` before writing and preserves the existing draft, snapshot and revision. The store encoder enforces the same limit for direct adapter calls. This preserves the storage format and backup and migration compatibility.
 
-Nur die folgenden Leserendpunkte erlauben anonymes Lesen. Sie unterstützen ausschließlich GET und OPTIONS. Ein vorhandenes ungültiges oder abgelaufenes Token ergibt weiterhin 401, ein Authentifizierungsdienstausfall 503. Fehlende, unveröffentlichte und unberechtigte Einzelansichten sind einheitlich 404.
+Only the reader endpoints below allow anonymous reads. They support GET and OPTIONS only. An invalid or expired token returns 401, and an authentication service outage returns 503. Individual views that are missing, unpublished or inaccessible all return 404.
 
-- `GET /api/topic-views/published` liefert ein Array zulässiger veröffentlichter Ansichten.
-- `GET /api/topic-views/published/:id` liefert die veröffentlichte Einzelansicht.
-- Beide liefern ausschließlich `{id, revision, content}`, ohne `ownerId` oder `permissions`. Anonyme Leser sehen nur ausdrücklich `isPublic=true` veröffentlichte Inhalte. Authentifizierte Leser sehen zusätzlich organisationsgebundene Veröffentlichungen gemäß den bisherigen Organisationsrechten. Öffentliche Leserrechte vermitteln niemals Schreibrechte oder Zugriff auf geschützte Entwürfe.
-- `GET /api/topic-views/published/:id/media/:mediaId` liefert nur das in dieser zulässigen Ansicht tatsächlich referenzierte zentrale Medium als Bildbytes. Die Frontendform ist `content.media={kind:"image", caption, altText, media:{kind:"central", mediaId, contentType}}`, wobei fehlendes äußeres `kind` ebenfalls Bild bedeutet. Die bisherige direkte Form `content.media={kind:"central", mediaId, contentType, caption, altText}` bleibt kompatibel. Eine gespeicherte Medienkennung allein genügt nicht. Es gibt keinen öffentlichen Medienindex oder Upload.
+- `GET /api/topic-views/published` returns an array of published views accessible to the caller.
+- `GET /api/topic-views/published/:id` returns an individual published view.
+- Both expose only `{id, revision, content}` and omit `ownerId` and `permissions`. Anonymous readers see only content explicitly published with `isPublic=true`. Authenticated readers can also see organization-specific publications under the existing organization permissions. Public read access grants neither write access nor access to protected drafts.
+- `GET /api/topic-views/published/:id/media/:mediaId` returns image bytes only for central media actually referenced by that accessible view. The frontend uses `content.media={kind:"image", caption, altText, media:{kind:"central", mediaId, contentType}}`. Omitting the outer `kind` also denotes an image. The existing direct form `content.media={kind:"central", mediaId, contentType, caption, altText}` is still supported. A stored media ID alone is insufficient. There is no public media index or upload endpoint.
 
-Auch `GET /api/topic-views/published/:id/design` folgt den Leserechten der Veröffentlichung. Die Verwaltungsrouten und die Designauflösung sind im [HTTP-Vertrag für Organisationsdesign](docs/organization-design.md) beschrieben.
+`GET /api/topic-views/published/:id/design` also applies the publication's read permissions. See the [organization design HTTP contract](docs/organization-design.md) for administration routes and design resolution.
 
-Alle Antworten verwenden `no-store`. Entwurfsspeichern erhält die bisher veröffentlichte Fassung unter dem stabilen Leserlink. Erst eine erfolgreiche bewusste Veröffentlichung ersetzt diesen Snapshot. Ausdrückliches Zurückziehen entfernt den Snapshot und macht den Leserlink nicht verfügbar. Die Veröffentlichung erweitert keine Rechte an Fachdaten des Data Management. Bereits heruntergeladene Dateien lassen sich nicht zurückrufen.
-Uploads erzeugen weiterhin unveränderliche neue Medienkennungen. Die unabhängige Löschung einer noch im veröffentlichten Snapshot verwendeten zentralen Medienreferenz wird mit `409 MEDIA_IN_USE` abgewiesen. Das gilt auch nach Entwurfsspeichern oder Entfernen im neueren Arbeitsstand. Erst wenn keine veröffentlichte Fassung das Bild mehr verwendet, etwa nach ausdrücklicher Rücknahme oder Veröffentlichung eines anderen Mediums, kann es berechtigt gelöscht werden. Referenzprüfung, Veröffentlichung und Medienmutation liegen in derselben vorhandenen Requestwarteschlange. Nicht mehr referenzierte Dateien bleiben bis zur berechtigten Löschung erhalten; es gibt keine zusätzliche automatische Bereinigung. Die Ansichtslöschung entfernt wie bisher auch ihre Medien.
-`TOPIC_MEDIA_MAX_BYTES` hat die Vorgabe 5242880, `TOPIC_MEDIA_MAX_PER_VIEW` die Vorgabe 50.
-Uploads sind Rohbytes mit exakt `image/png`, `image/jpeg` oder `image/webp` und passenden Magic Bytes.
-JSON-Bodies für Ansichten sind auf 1048576 Bytes begrenzt.
-Ansichten liegen in `views.db`, Medien samt JSON-Metadaten unter `media/<viewId>/<mediaId>`.
-Das Datenverzeichnis gehört genau einem Prozess. Schreibvorgänge werden serialisiert.
-Uploads verwenden ausschließlich `.upload-<mediaId>` als Zwischenverzeichnis. Die finale JSON-Datei veröffentlicht das vollständige Dateipaar.
-Löschen benennt die JSON-Datei zunächst in `.delete-<mediaId>.json` um. Unterbrochene Vorgänge werden vor Zugriff und beim Start wiederaufgenommen.
-Unveröffentlichte Uploads werden entfernt, veröffentlichte gültige Dateipaare bleiben erhalten. Unbekannte Dateien und beschädigte veröffentlichte Daten führen weiterhin zu einem Speicherfehler.
-Das ist Wiederaufnahme nach Prozessabbruch, keine nachgewiesene Stromausfallgarantie für Verzeichniseinträge.
-Für Sicherung und Restore zuerst den Dienst stoppen und währenddessen gestoppt lassen.
-Bei aktiviertem Modul behandeln `SIGTERM` und `SIGINT` den geordneten Abschluss. Der HTTP-Server nimmt keine neuen Verbindungen an, laufende Antworten werden abgewartet, dann wird der Store geschlossen und kompakt geschrieben.
-Erst die Meldung `Topic views shutdown complete` bestätigt den erfolgreichen Abschluss. Bei `Topic views shutdown failed` endet der Prozess mit Fehlerstatus, eine Sicherungsfreigabe ist daraus nicht ableitbar.
-Der Betreiber muss sicherstellen, dass das Signal den Node-Prozess erreicht, und auf dessen Ende warten. Hängende Anfragen können den Abschluss verzögern.
-`node topic-views/backup-cli.cjs backup <absolutes Datenverzeichnis> <neues Sicherungsverzeichnis> --offline-confirmed`
-`node topic-views/backup-cli.cjs restore <absolutes Sicherungsverzeichnis> <neues Datenverzeichnis> --offline-confirmed`
-Die gemeinsame Sicherung prüft Ansichten und Medien mit SHA-256, vorhandene Ziele bleiben geschützt.
-Sicherung und Restore verändern ihre Quelle nicht. Ausstehende Upload- oder Löschmarker führen zum Abbruch. In diesem Fall zuerst den Dienst bewusst zur Wiederaufnahme starten und anschließend wieder geordnet schließen, dann erneut sichern.
-Die Offlinebestätigung ersetzt keine prozessübergreifende Sperre. Unvollständige Ziele nach Fehlern prüfen.
-Sicherung und Restore akzeptieren Entwürfe und veröffentlichte Datensätze. Für einen Rückwechsel auf eine alte strikt entwurfsgebundene Dienstfassung ist ein zu dieser Fassung passendes Backup erforderlich. Dienst und Frontend werden deshalb als passendes Versionspaar ausgeliefert; es gibt keine automatische Bestandsveröffentlichung oder Massenmigration.
-Kein Multipart-Upload, keine Bilddekodierung und keine Mehrprozessunterstützung. Externe Medienadressen werden auf Eignung geprüft, weder serverseitig geladen noch auf Erreichbarkeit oder Nutzungsrechte bestätigt. TLS, Proxygrenzen und Betriebsfreigabe bleiben Betreiberaufgaben.
+All responses use `no-store`. Saving a draft keeps the published version available at its stable reader URL. Only a successful explicit publication replaces the snapshot. Explicit withdrawal removes the snapshot and makes the reader URL unavailable. Publication grants no additional access to Data Management resources. Previously downloaded files cannot be recalled.
 
-Bei jeder erfolgreichen bewussten Veröffentlichung setzt der Server lastReviewed in Arbeitsstand und Snapshot auf den aktuellen ISO-Kalendertag in Europe/Berlin. Die Uhr ist serverseitig, unabhängig von Clientdatum und Clientzeitzone. Entwurfsspeichern und Zurückziehen erhalten das bisherige Datum. Abgewiesene Anfragen ändern es nicht. Historische Rohwerte bleiben in Entwürfen erhalten und werden bei der Veröffentlichung vor der Validierung ersetzt. Das Feld wird fachlich durch die ausdrückliche Bestätigung der Redaktion legitimiert.
+Uploads create new, immutable media IDs. Deleting central media still referenced by a published snapshot returns `409 MEDIA_IN_USE`, even after saving a draft or removing the reference from a newer draft. Authorized users can delete the image once no published version references it, for example after withdrawal or publication with different media. Reference checks, publication and media mutations use the same existing request queue. Unreferenced files remain until an authorized deletion. There is no additional automatic cleanup. Deleting a view also deletes its media.
+`TOPIC_MEDIA_MAX_BYTES` defaults to 5242880 and `TOPIC_MEDIA_MAX_PER_VIEW` to 50.
+Uploads contain raw bytes with exactly one of the content types `image/png`, `image/jpeg` or `image/webp` and matching magic bytes.
+JSON bodies for views are limited to 1048576 bytes.
+Views are stored in `views.db` and media with their JSON metadata in `media/<viewId>/<mediaId>`.
+Exactly one process owns the data directory and writes are serialized.
+Uploads use only `.upload-<mediaId>` as their staging directory. The final JSON file publishes the complete file pair.
+Deletion first renames the JSON file to `.delete-<mediaId>.json`. Interrupted operations resume before access and at startup.
+Recovery removes unpublished uploads and retains valid published file pairs. Unknown files and corrupt published data cause a storage error.
+Recovery covers process termination. Durability of directory entries after power loss has not been verified.
+
+Stop the service before backup or restore and keep it stopped throughout.
+When the module is enabled, `SIGTERM` and `SIGINT` initiate graceful shutdown. The HTTP server stops accepting connections, waits for in-flight responses, then closes and compacts the store.
+Wait for `Topic views shutdown complete` to confirm success. After `Topic views shutdown failed` the process exits with an error and it is unsafe to proceed with backup.
+The operator must ensure the signal reaches the Node process and wait for it to exit. Stalled requests may delay shutdown.
+
+```sh
+node topic-views/backup-cli.cjs backup <absolute-data-directory> <new-backup-directory> --offline-confirmed
+node topic-views/backup-cli.cjs restore <absolute-backup-directory> <new-data-directory> --offline-confirmed
+```
+
+Backup verifies views and media together using SHA-256 and protects existing destinations.
+Backup and restore leave their source intact and abort if upload or deletion markers are pending. In that case, explicitly restart the service for recovery, shut it down gracefully and retry the backup.
+Offline confirmation does not provide a cross-process lock. Inspect incomplete destinations after a failure.
+Backup and restore accept drafts and published records. Rolling back to an older, draft-only service requires a backup compatible with that version. The service and frontend are therefore shipped as a matching pair. Existing records are neither published automatically nor migrated in bulk.
+Multipart uploads, image decoding and multiple processes are unsupported. The service validates external media addresses for suitability without fetching them or verifying availability or usage rights. The operator is responsible for TLS, proxy limits and approval for operation.
+
+On every successful explicit publication, the server sets `lastReviewed` in the draft and snapshot to the current ISO calendar date in Europe/Berlin. It uses the server clock, independently of the client's date and time zone. Saving a draft or withdrawing publication preserves the previous date. Rejected requests leave it intact. Drafts retain historical raw values until publication replaces them before validation. The editor's explicit confirmation authorizes the review date.
 
 ## Third Party Dependencies
 We use [license-checker](https://www.npmjs.com/package/license-checker) to gain insight about used third party libs. I.e. install globally via ```npm install -g license-checker```, navigate to root of the project and then perform ```license-checker --json --out ThirdParty.json``` to create/overwrite the respective file in JSON format.

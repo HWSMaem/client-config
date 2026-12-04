@@ -1,29 +1,29 @@
-# Organisationsdesign
+# Organization design
 
-Das Organisationsdesign verwendet denselben aktivierten Service, JWT-Prüfer und CORS-Ursprungskatalog wie Themenansichten. Der Adapter verarbeitet die Routen vor den globalen Upload- und CORS-Handlern. Ohne aktivierte Themenansichten werden keine zusätzlichen Routen registriert. Es werden keine neuen Umgebungsvariablen oder Abhängigkeiten benötigt.
+Organization design uses the same service, JWT verifier and CORS origin list as topic views. The adapter handles its routes before the global upload and CORS handlers. It registers these routes only when topic views are enabled. The feature requires no additional environment variables or dependencies.
 
-## HTTP-Vertrag
+## HTTP contract
 
-- GET /api/organization-designs liefert nach Authentifizierung ein Objekt mit organizations als Stringliste und globalAdmin als Boolean. Die Liste enthält ausschließlich Organisationen aus expliziten Rollen mit dem Suffix unit-users-creator oder client-users-creator, dedupliziert und sortiert. Der konfigurierte globale Administrator erhält zusätzlich globalAdmin gleich true. Für diesen Fall wird keine vollständige Organisationsliste erfunden.
-- GET /api/organization-designs/encodedOrg liefert revision als String oder null und design als Objekt oder null. encodedOrg muss genau mit encodeURIComponent erzeugt sein. Organisationsnamen bleiben Strings, werden nicht als Dateipfade verwendet und haben maximal 1024 Zeichen ohne Steuerzeichen oder äußere Leerzeichen.
-- PUT auf dieselbe Organisationsroute erwartet ausschließlich expectedRevision und design. expectedRevision ist null für einen noch nie gespeicherten Datensatz, andernfalls die zuletzt gelesene UUID. Die Antwort enthält die neue revision und das geprüfte design.
-- DELETE auf dieselbe Organisationsroute erwartet ausschließlich expectedRevision. Die Antwort enthält eine neue revision und design gleich null. Auch das Zurücksetzen eines bisher ungespeicherten Designs erzeugt eine Revision.
-- GET /api/topic-views/published/id/design prüft dieselben Publishedleserechte wie die vorhandene veröffentlichte Einzelansicht. Öffentliche Veröffentlichungen erlauben anonyme Leser. Bei mitgesendeter ungültiger Authentifizierung gibt es keinen anonymen Rückfall.
-- GET /api/topic-views/id/design prüft die bestehenden geschützten Objektleserechte. Beide Themenrouten liefern ausschließlich revision und design. Die Organisation wird intern aus der unveränderlichen Owner-ACL aufgelöst. Organisation, Benutzer und Berechtigungen werden nicht ausgegeben.
+- `GET /api/organization-designs` requires authentication and returns an object with an `organizations` array of strings and a `globalAdmin` boolean. The sorted, deduplicated list contains only organizations from explicit roles ending in `unit-users-creator` or `client-users-creator`. For the configured global administrator, the response also sets `globalAdmin` to true. It does not construct a list of all organizations.
+- `GET /api/organization-designs/encodedOrg` returns `revision` as a string or null and `design` as an object or null. Encode the organization name exactly as `encodeURIComponent` does. Names are strings of at most 1024 characters, with no control characters or leading or trailing whitespace. They are never used as file paths.
+- `PUT` on the same organization route accepts only `expectedRevision` and `design`. Use null for a record that has never been saved, otherwise use the UUID last read. The response contains the new `revision` and the validated `design`.
+- `DELETE` on the same route accepts only `expectedRevision`. It returns a new `revision` and a null `design`. Resetting a design that has never been saved also creates a revision.
+- `GET /api/topic-views/published/id/design` applies the same read permissions as the individual published view. Public views allow anonymous readers. A request supplying invalid credentials cannot fall back to anonymous access.
+- `GET /api/topic-views/id/design` applies the existing read permissions for the protected view. Both topic view design routes return only `revision` and `design`. The service resolves the organization internally from the immutable owner ACL and omits the organization, user and permissions from the response.
 
-Die aufgelöste Gestaltung ist der aktuelle Stand der Ownerorganisation. Sie ist unabhängig von der Veröffentlichungsrevision der Themenansicht. Der bestehende Readerenvelope mit id, revision und content bleibt unverändert.
+The resolved design is the owner organization's current design, independent of the topic view's publication revision. The existing reader response still contains `id`, `revision` and `content`.
 
-Schreibkonflikte werden atomar mit HTTP 409 und Fehlercode CONFLICT abgewiesen. Eine alte Revision oder null kann einen Tombstone nicht überschreiben. Das Frontend muss nach einem Konflikt erneut lesen. Nach einem Reset muss es die neue Tombstonerevision für das nächste Speichern verwenden.
+The service atomically rejects conflicting writes with HTTP 409 and the error code `CONFLICT`. A stale revision or null cannot overwrite a tombstone. The frontend must read again after a conflict and use the new tombstone revision when saving after a reset.
 
-Die Organisationsrouten benötigen für Lesen und Schreiben eine gültige Authentifizierung. Direkte Leserechte bestehen bei exakt passender Mitgliedschaft, unit-resources-creator, client-resources-creator, unit-users-creator, client-users-creator oder der konfigurierten globalen Administratorrolle. Schreiben und Zurücksetzen erfordern exakt org.unit-users-creator, org.client-users-creator oder diese Administratorrolle. Ressourcenadministration und Mitgliedschaft allein erlauben keine Designänderung. Es gibt keine Vererbung von Elternorganisationen. Die bestehende Normalisierung der JWT-Gruppen bleibt unverändert.
+Reading and writing through the organization routes require valid authentication. Direct read access requires an exact organization membership, one of the organization's `unit-resources-creator`, `client-resources-creator`, `unit-users-creator` or `client-users-creator` roles, or the configured global administrator role. Writing and resetting require the exact role `org.unit-users-creator`, `org.client-users-creator` or the global administrator role. Resource administration or membership alone cannot change a design. Permissions do not descend from parent organizations. Existing JWT group normalization still applies.
 
-Ungültige oder fehlende Authentifizierung ergibt HTTP 401, nicht erlaubte Organisationsrechte HTTP 403, fehlende oder unzugängliche Themenansichten HTTP 404. Fehler der Authentifizierungsabhängigkeit und des Stores ergeben HTTP 503 ohne interne Fehlerdetails. Der Fehlerbody verwendet die vorhandene Form error mit code.
+Missing or invalid credentials yield HTTP 401, insufficient organization permissions yield HTTP 403, and missing or inaccessible topic views yield HTTP 404. Authentication dependency or store failures yield HTTP 503 without internal error details. The response uses the existing `error` object with a `code` field.
 
-## Gestaltung und Logo
+## Design and logo
 
-Das Design enthält genau die Felder name, subtitle, font, tokens und logo. name hat von 1 bis 100 Zeichen nach Prüfung des nicht leeren Inhalts. subtitle hat von 0 bis 160 Zeichen. Äußere Leerzeichen werden entfernt. Winkelklammern und Steuerzeichen unter 32 werden abgewiesen. font ist system, humanist oder serif.
+A design has exactly five fields: `name`, `subtitle`, `font`, `tokens` and `logo`. After trimming leading and trailing whitespace, `name` must contain 1 to 100 characters and `subtitle` may contain 0 to 160. Angle brackets and control characters below 32 are rejected. The allowed fonts are `system`, `humanist` and `serif`.
 
-tokens enthält genau diese elf Farbwerte als Hexfarben mit sechs Stellen:
+The `tokens` object requires exactly these eleven six-digit hexadecimal colors:
 
 - primary
 - primaryText
@@ -37,18 +37,18 @@ tokens enthält genau diese elf Farbwerte als Hexfarben mit sechs Stellen:
 - softSurface
 - insightSurface
 
-Der Dienst prüft die Farbkontraste für Text, Diagramme, semantische Hinweise und getönte Flächen. Text erfordert mindestens 4,5, die Primärfarbe auf Diagrammflächen mindestens 3. Ungültige Werte werden vollständig abgewiesen, damit kein unbemerktes Ersatzdesign gespeichert wird. Die leere Unterzeile ist eine bewusst zugelassene Eingabe.
+The service checks contrast for text, charts, semantic hints and tinted surfaces. Text requires a contrast ratio of at least 4.5, and the primary color on chart surfaces requires at least 3. Invalid values cause the service to reject the whole design so that it cannot silently save a substitute. An empty subtitle is valid.
 
-logo ist leer oder eine kanonische data:image/png;base64-Datenquelle. Pfade, externe URLs, SVG und andere Formate werden abgewiesen. Das PNG hat maximal 256 KiB dekodierte Dateigröße und maximal 1024 Pixel je Kante. Erlaubt sind ausschließlich 8 Bit RGB oder RGBA ohne Interlacing. Der Decoder akzeptiert IHDR, zusammenhängende IDAT-Chunks und abschließendes IEND. Zusätzliche Chunks, Trailer, fehlerhafte CRCs, unzulässige Header und nicht kanonisches Base64 werden abgewiesen.
+The `logo` field is empty or contains a canonical `data:image/png;base64` URL. Paths, external URLs, SVG and other formats are rejected. The decoded PNG must fit within 256 KiB and measure at most 1024 pixels on each side. Only non-interlaced 8-bit RGB or RGBA is supported. The decoder accepts IHDR, consecutive IDAT chunks and a final IEND. It rejects extra chunks, trailing data, invalid CRCs, invalid headers and noncanonical Base64.
 
-Die zlib-Dekompression ist auf die aus Breite, Höhe und Kanälen errechnete Scanlinegröße begrenzt, höchstens 4195328 Bytes. Die komprimierten Bytes müssen vollständig genau einen zlib-Datenstrom bilden. Jede Zeile benötigt die exakte Pixelanzahl und einen PNG-Filterwert von 0 bis 4. So werden unvollständige Raster, ungültige Filter und Dekompressionsbomben zurückgewiesen. Das Frontend kann Logos über Canvas zu diesem engen PNG-Format normalisieren.
+The zlib decompression limit is the scanline data size calculated from width, height and channel count, up to 4195328 bytes. All compressed bytes must form exactly one zlib stream. Each row must contain the exact number of pixels and a PNG filter value from 0 to 4. This rejects incomplete rasters, invalid filters and decompression bombs. The frontend can use Canvas to normalize logos to this PNG format.
 
-JSON-Requests haben dieselbe 1-MiB-Grenze, UTF-8-Prüfung und Content-Type-Prüfung wie Themenansichten. OPTIONS erlaubt ausschließlich konfigurierte exakte Ursprünge, die jeweiligen Methoden sowie Authorization und Content-Type. Alle Antworten verwenden no-store und nosniff.
+JSON requests use the same 1 MiB limit, UTF-8 validation and Content-Type checks as topic views. OPTIONS allows only the configured exact origins, the methods for the route, and the Authorization and Content-Type headers. All responses use `no-store` and `nosniff`.
 
-## Dauerhaftigkeit und Sicherung
+## Persistence and backup
 
-Der eigene Store organization-designs.db liegt im bestehenden geprüften Datenverzeichnis. Die Zusammensetzung prüft vor dem Öffnen den sicheren Speicherpfad. Organisationsnamen werden über SHA-256 auf interne Schlüssel abgebildet. Design und PNG bleiben zusammen im Datensatz. Der Store besitzt einen serialisierten Compare-and-swap-Pfad und bestätigt Änderungen erst nach erfolgreicher NeDB-Kompaktierung. Reset entfernt den Datensatz nicht, sondern speichert einen Tombstone mit neuer Revision.
+The dedicated store, `organization-designs.db`, resides in the existing validated data directory. Service initialization checks the storage path before opening it. Organization names map to internal keys using SHA-256. The design and its PNG share a record. The store serializes compare-and-swap operations and acknowledges a change only after NeDB compaction succeeds. A reset stores a tombstone with a new revision.
 
-Ein laufender Service besitzt das gesamte Datenverzeichnis innerhalb eines Prozesses exklusiv. Wie beim vorhandenen Store gibt es keinen prozessübergreifenden Dateilock. Ein zweiter schreibender Prozess bleibt außerhalb des Betriebsvertrags. Startup prüft alle gespeicherten Designs einschließlich PNG erneut und öffnet bei Fehlern keinen Listener. Shutdown wartet auf die gemeinsame Operationsqueue und schließt beide Stores.
+One service process owns the entire data directory exclusively. As with the existing store, there is no cross-process file lock. A second writer is unsupported. At startup the service revalidates every stored design, including its PNG, before opening a listener. Shutdown waits for the shared operation queue to drain and closes both stores.
 
-Das vorhandene Offlinebackup und Restore sichern zusätzlich organization-designs.db mit Manifestgröße und SHA-256. Jeder enthaltene Datensatz wird streng geprüft, einschließlich Logos und Tombstones. Der Backupquellbestand wird dabei nicht verändert. Frühere Sicherungen ohne diese Datei bleiben wiederherstellbar und beginnen mit leerem Organisationsdesign. Die Manifestversion bleibt 2. Sicherungen mit Organisationsdesign benötigen den aktualisierten Restoreadapter, ein älterer Adapter weist das zusätzliche Manifestmitglied zurück. Ein vollständiges Verzeichnisbackup muss die neue Datei ebenfalls einschließen.
+Offline backup and restore include `organization-designs.db` with its size and SHA-256 in the manifest. They validate every record, including logos and tombstones, and leave the backup source intact. Earlier backups without this file can still be restored and start with an empty organization design store. The manifest version remains 2. Backups containing organization designs require the updated restore adapter because older adapters reject the extra manifest entry. Full directory backups must also include the new file.
